@@ -1,4 +1,4 @@
-package by.shimakser.ui.theme
+package by.shimakser.moneygrid.ui.theme
 
 import androidx.compose.material3.Typography
 import androidx.compose.ui.text.TextStyle

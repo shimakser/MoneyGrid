@@ -1,4 +1,4 @@
-package by.shimakser.ui.theme
+package by.shimakser.moneygrid.ui.theme
 
 import android.app.Activity
 import android.os.Build

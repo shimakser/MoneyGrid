@@ -1,4 +1,4 @@
-package by.shimakser
+package by.shimakser.moneygrid
 
 import org.junit.Test
 

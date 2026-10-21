@@ -4,13 +4,13 @@ plugins {
 }
 
 android {
-    namespace = "by.shimakser"
+    namespace = "by.shimakser.moneygrid"
     compileSdk {
         version = release(37)
     }
 
     defaultConfig {
-        applicationId = "by.shimakser"
+        applicationId = "by.shimakser.moneygrid"
         minSdk = 24
         targetSdk = 37
         versionCode = 1
