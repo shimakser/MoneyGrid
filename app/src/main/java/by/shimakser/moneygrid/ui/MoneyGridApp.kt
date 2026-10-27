@@ -1,0 +1,273 @@
+package by.shimakser.moneygrid.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.DrawerValue
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalNavigationDrawer
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberDrawerState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.navigation.NavDestination.Companion.hierarchy
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import by.shimakser.moneygrid.data.model.TransactionType
+import by.shimakser.moneygrid.di.ServiceLocator
+import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.MoneyGridTopBar
+import by.shimakser.moneygrid.ui.components.MonthPickerDialog
+import by.shimakser.moneygrid.ui.entry.EntryRequest
+import by.shimakser.moneygrid.ui.entry.QuickEntrySheet
+import by.shimakser.moneygrid.ui.navigation.TopLevelDestination
+import by.shimakser.moneygrid.ui.screens.accounts.AccountsScreen
+import by.shimakser.moneygrid.ui.screens.budget.BudgetScreen
+import by.shimakser.moneygrid.ui.screens.categories.CategoriesScreen
+import by.shimakser.moneygrid.ui.screens.operations.OperationPickerSheet
+import by.shimakser.moneygrid.ui.screens.operations.OperationSearchSheet
+import by.shimakser.moneygrid.ui.screens.operations.OperationsScreen
+import by.shimakser.moneygrid.ui.screens.operations.OperationsViewModel
+import by.shimakser.moneygrid.ui.screens.overview.OverviewScreen
+import by.shimakser.moneygrid.ui.screens.planning.PlanningScreen
+import by.shimakser.moneygrid.ui.settings.AboutDialog
+import by.shimakser.moneygrid.ui.settings.AppDrawer
+import by.shimakser.moneygrid.ui.settings.DataScreen
+import by.shimakser.moneygrid.ui.settings.LockScreen
+import by.shimakser.moneygrid.ui.settings.SettingsScreen
+import by.shimakser.moneygrid.ui.shell.ShellViewModel
+import kotlinx.coroutines.launch
+import java.time.YearMonth
+
+@Composable
+fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
+    val settings by ServiceLocator.settings.settings.collectAsState()
+    val lockTick by ServiceLocator.settings.lockTick.collectAsState()
+    val locked = remember(lockTick, settings.pinEnabled, settings.pinHash) { ServiceLocator.settings.shouldLock() }
+    val english = settings.english
+    val navController = rememberNavController()
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentRoute = backStackEntry?.destination?.route
+    val currentDestination = TopLevelDestination.fromRoute(currentRoute)
+    val totalText by shell.totalText.collectAsState()
+    val monthText by shell.monthText.collectAsState()
+    val month by shell.month.collectAsState()
+    val operationFilter by shell.operationFilter.collectAsState()
+    val operationsViewModel: OperationsViewModel = viewModel()
+    val search by operationsViewModel.searchState.collectAsState()
+    var showMonthPicker by rememberSaveable { mutableStateOf(false) }
+    var createToken by rememberSaveable { mutableIntStateOf(0) }
+    var planToken by rememberSaveable { mutableIntStateOf(0) }
+    var entry by remember { mutableStateOf<EntryRequest?>(null) }
+    var showSearch by remember { mutableStateOf(false) }
+    var showPicker by remember { mutableStateOf(false) }
+    var section by rememberSaveable { mutableStateOf("none") }
+    var showAbout by remember { mutableStateOf(false) }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    val tabs = TopLevelDestination.entries.filter { settings.budgetEnabled || it != TopLevelDestination.Budget }
+    val startRoute = tabs.firstOrNull { it.route == settings.startScreen }?.route ?: TopLevelDestination.Accounts.route
+
+    if (locked) {
+        LockScreen(onUnlocked = { ServiceLocator.settings.markUnlocked() })
+        return
+    }
+
+    if (section == "settings" || section == "data") {
+        BackHandler { section = "none" }
+        if (section == "settings") SettingsScreen(onBack = { section = "none" }) else DataScreen(onBack = { section = "none" })
+        return
+    }
+
+    ModalNavigationDrawer(
+        drawerState = drawerState,
+        gesturesEnabled = false,
+        drawerContent = {
+            AppDrawer(
+                onSettings = {
+                    scope.launch { drawerState.close() }
+                    section = "settings"
+                },
+                onData = {
+                    scope.launch { drawerState.close() }
+                    section = "data"
+                },
+                onAbout = {
+                    scope.launch { drawerState.close() }
+                    showAbout = true
+                },
+            )
+        },
+    ) {
+        Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
+            topBar = {
+                val onOperations = currentDestination == TopLevelDestination.Operations
+                MoneyGridTopBar(
+                    scopeTitle = tr(english, "Все счета", "All accounts"),
+                    totalText = totalText,
+                    showMonthSelector = currentDestination != TopLevelDestination.Accounts,
+                    monthText = monthText,
+                    onPreviousMonth = { shell.shiftMonth(-1) },
+                    onNextMonth = { shell.shiftMonth(1) },
+                    onMonthClick = { showMonthPicker = true },
+                    highlightMonth = month.isBefore(YearMonth.now()),
+                    trailingIcon = if (onOperations) Icons.Filled.Search else Icons.Filled.Add,
+                    trailingDescription = if (onOperations) tr(english, "Поиск", "Search") else tr(english, "Добавить", "Add"),
+                    onMenuClick = { scope.launch { drawerState.open() } },
+                    onTrailingClick = {
+                        when (currentDestination) {
+                            TopLevelDestination.Accounts -> createToken += 1
+                            TopLevelDestination.Operations -> showSearch = true
+                            TopLevelDestination.Planning -> planToken += 1
+                            else -> entry = EntryRequest()
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                    val currentEntry = backStackEntry
+                    tabs.forEach { destination ->
+                        val selected = currentEntry?.destination?.hierarchy
+                            ?.any { it.route == destination.route } == true
+                        NavigationBarItem(
+                            selected = selected,
+                            onClick = {
+                                navController.navigate(destination.route) {
+                                    popUpTo(navController.graph.findStartDestination().id) {
+                                        saveState = true
+                                    }
+                                    launchSingleTop = true
+                                    restoreState = true
+                                }
+                            },
+                            icon = { Icon(destination.icon, contentDescription = destination.title(english)) },
+                            label = {
+                                Text(
+                                    destination.title(english),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 10.sp,
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.onSecondary,
+                                indicatorColor = MaterialTheme.colorScheme.secondary,
+                                selectedTextColor = MaterialTheme.colorScheme.onSurface,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                        )
+                    }
+                }
+            },
+        ) { innerPadding ->
+            NavHost(
+                navController = navController,
+                startDestination = startRoute,
+                modifier = Modifier.padding(innerPadding),
+            ) {
+                composable(TopLevelDestination.Accounts.route) {
+                    AccountsScreen(createToken = createToken)
+                }
+                composable(TopLevelDestination.Categories.route) {
+                    CategoriesScreen(
+                        month = month,
+                        onAddTransaction = { categoryId ->
+                            entry = EntryRequest(categoryId = categoryId, type = TransactionType.EXPENSE)
+                        },
+                        onShowOperations = { categoryId ->
+                            shell.setOperationFilter(categoryId)
+                            navController.navigate(TopLevelDestination.Operations.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                    )
+                }
+                composable(TopLevelDestination.Operations.route) {
+                    OperationsScreen(
+                        month = month,
+                        categoryFilter = operationFilter,
+                        onClearFilter = { shell.setOperationFilter(null) },
+                        onAdd = { showPicker = true },
+                        onEdit = { id -> entry = EntryRequest(transactionId = id) },
+                        onClearSearch = { operationsViewModel.setSearch(by.shimakser.moneygrid.ui.screens.operations.OperationSearch()) },
+                        viewModel = operationsViewModel,
+                    )
+                }
+                composable(TopLevelDestination.Overview.route) {
+                    OverviewScreen(month = month)
+                }
+                composable(TopLevelDestination.Budget.route) {
+                    BudgetScreen(month = month)
+                }
+                composable(TopLevelDestination.Planning.route) {
+                    PlanningScreen(month = month, createToken = planToken)
+                }
+            }
+        }
+    }
+
+    if (showMonthPicker) {
+        MonthPickerDialog(
+            current = month,
+            onDismiss = { showMonthPicker = false },
+            onPick = {
+                shell.setMonth(it)
+                showMonthPicker = false
+            },
+        )
+    }
+    if (showSearch) {
+        OperationSearchSheet(
+            initial = search,
+            onDismiss = { showSearch = false },
+            onApply = {
+                operationsViewModel.setSearch(it)
+                showSearch = false
+            },
+        )
+    }
+    if (showPicker) {
+        OperationPickerSheet(
+            month = month,
+            onDismiss = { showPicker = false },
+            onCategory = { type, categoryId ->
+                showPicker = false
+                entry = EntryRequest(type = type, categoryId = categoryId)
+            },
+            onAccount = { accountId ->
+                showPicker = false
+                entry = EntryRequest(type = TransactionType.TRANSFER, accountId = accountId)
+            },
+        )
+    }
+    if (entry != null) {
+        QuickEntrySheet(request = entry!!, onDismiss = { entry = null })
+    }
+    if (showAbout) AboutDialog(onDismiss = { showAbout = false })
+}

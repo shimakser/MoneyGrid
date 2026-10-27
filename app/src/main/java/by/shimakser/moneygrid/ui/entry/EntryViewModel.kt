@@ -1,0 +1,282 @@
+package by.shimakser.moneygrid.ui.entry
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewModelScope
+import by.shimakser.moneygrid.data.local.entity.AccountEntity
+import by.shimakser.moneygrid.data.local.entity.CategoryEntity
+import by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity
+import by.shimakser.moneygrid.data.local.entity.TransactionEntity
+import by.shimakser.moneygrid.data.model.AccountType
+import by.shimakser.moneygrid.data.model.CategoryType
+import by.shimakser.moneygrid.data.model.CurrencyFormat
+import by.shimakser.moneygrid.data.model.Money
+import by.shimakser.moneygrid.data.model.Rates
+import by.shimakser.moneygrid.data.model.TransactionType
+import by.shimakser.moneygrid.di.ServiceLocator
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.time.LocalDate
+
+data class EntryRequest(
+    val key: Long = System.nanoTime(),
+    val transactionId: Long? = null,
+    val type: TransactionType = TransactionType.EXPENSE,
+    val categoryId: Long? = null,
+    val accountId: Long? = null,
+)
+
+data class EntryUiState(
+    val type: TransactionType = TransactionType.EXPENSE,
+    val accounts: List<AccountEntity> = emptyList(),
+    val categories: List<CategoryEntity> = emptyList(),
+    val rates: List<ExchangeRateEntity> = emptyList(),
+    val accountId: Long? = null,
+    val toAccountId: Long? = null,
+    val categoryId: Long? = null,
+    val subcategoryId: Long? = null,
+    val expression: String = "",
+    val secondaryText: String = "",
+    val secondaryTouched: Boolean = false,
+    val note: String = "",
+    val date: LocalDate = LocalDate.now(),
+    val error: String? = null,
+    val editingId: Long? = null,
+    val ready: Boolean = false,
+)
+
+class EntryViewModel(private val request: EntryRequest) : ViewModel() {
+
+    private val repository = ServiceLocator.repository
+    private val _uiState = MutableStateFlow(EntryUiState())
+    val uiState: StateFlow<EntryUiState> = _uiState.asStateFlow()
+
+    init {
+        viewModelScope.launch {
+            val accounts = repository.observeAccounts().first()
+            val categories = repository.observeCategories().first()
+            val rates = repository.observeRates().first()
+            val txs = repository.observeTransactions().first()
+            _uiState.value = initialState(accounts, categories, rates, txs)
+        }
+        viewModelScope.launch {
+            combine(
+                repository.observeAccounts(),
+                repository.observeCategories(),
+                repository.observeRates(),
+            ) { accounts, categories, rates ->
+                Triple(accounts, categories, rates)
+            }.collect { (accounts, categories, rates) ->
+                _uiState.update { state ->
+                    state.copy(
+                        accounts = accounts.filter { account ->
+                            !account.archived || account.id == state.accountId || account.id == state.toAccountId
+                        },
+                        categories = categories,
+                        rates = rates,
+                    )
+                }
+            }
+        }
+    }
+
+    fun setType(type: TransactionType) {
+        _uiState.update { state ->
+            val kind = if (type == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
+            val category = state.categories.firstOrNull { it.parentId == null && it.type == kind }
+            withSecondary(
+                state.copy(
+                    type = type,
+                    categoryId = if (type == TransactionType.TRANSFER) null else category?.id,
+                    subcategoryId = null,
+                    error = null,
+                ),
+            )
+        }
+    }
+
+    fun setAccount(id: Long) = _uiState.update { withSecondary(it.copy(accountId = id, error = null, secondaryTouched = false)) }
+    fun setToAccount(id: Long) = _uiState.update { withSecondary(it.copy(toAccountId = id, error = null, secondaryTouched = false)) }
+
+    fun setCategory(id: Long) = _uiState.update { it.copy(categoryId = id, subcategoryId = null, error = null) }
+    fun setSubcategory(id: Long?) = _uiState.update { state ->
+        val next = if (state.subcategoryId == id) null else id
+        state.copy(subcategoryId = next, error = null)
+    }
+
+    fun onDigit(digit: Char) = editExpression { AmountExpression.onDigit(it, digit) }
+    fun onDot() = editExpression { AmountExpression.onDot(it) }
+    fun onOperator(op: Char) = editExpression { AmountExpression.onOperator(it, op) }
+    fun onBackspace() = editExpression { AmountExpression.backspace(it) }
+
+    fun setNote(value: String) = _uiState.update { it.copy(note = value) }
+    fun setDate(date: LocalDate) = _uiState.update { it.copy(date = date) }
+
+    fun setSecondary(value: String) = _uiState.update {
+        it.copy(secondaryText = value.filter { ch -> ch.isDigit() || ch == '.' || ch == ',' }, secondaryTouched = true)
+    }
+
+    fun save(onDone: () -> Unit) {
+        val state = _uiState.value
+        val amount = AmountExpression.evaluate(state.expression)
+        if (amount == null) {
+            _uiState.update { it.copy(error = "Введите сумму") }
+            return
+        }
+        val account = state.accounts.firstOrNull { it.id == state.accountId }
+        if (account == null) {
+            _uiState.update { it.copy(error = "Выберите счёт") }
+            return
+        }
+        val minor = Money.toMinor(amount)
+        val entity = when (state.type) {
+            TransactionType.EXPENSE, TransactionType.INCOME -> {
+                val categoryId = state.subcategoryId ?: state.categoryId
+                if (categoryId == null) {
+                    _uiState.update { it.copy(error = "Выберите категорию") }
+                    return
+                }
+                val base = Rates.toBase(minor, account.currency, state.rates)
+                TransactionEntity(
+                    id = state.editingId ?: 0L,
+                    type = state.type,
+                    dateEpochDay = state.date.toEpochDay(),
+                    accountId = account.id,
+                    amountMinor = minor,
+                    currency = account.currency,
+                    amount2Minor = base,
+                    currency2 = Money.BASE_CURRENCY,
+                    categoryId = categoryId,
+                    note = state.note.trim().ifEmpty { null },
+                )
+            }
+            TransactionType.TRANSFER -> {
+                val to = state.accounts.firstOrNull { it.id == state.toAccountId }
+                if (to == null) {
+                    _uiState.update { it.copy(error = "Выберите счёт зачисления") }
+                    return
+                }
+                if (to.id == account.id) {
+                    _uiState.update { it.copy(error = "Выберите другой счёт") }
+                    return
+                }
+                val amount2 = if (account.currency == to.currency) {
+                    minor
+                } else {
+                    Money.toMinorOrNull(state.secondaryText) ?: run {
+                        _uiState.update { it.copy(error = "Введите сумму зачисления") }
+                        return
+                    }
+                }
+                TransactionEntity(
+                    id = state.editingId ?: 0L,
+                    type = TransactionType.TRANSFER,
+                    dateEpochDay = state.date.toEpochDay(),
+                    accountId = account.id,
+                    amountMinor = minor,
+                    currency = account.currency,
+                    toAccountId = to.id,
+                    amount2Minor = amount2,
+                    currency2 = to.currency,
+                    note = state.note.trim().ifEmpty { null },
+                )
+            }
+        }
+        viewModelScope.launch {
+            if (state.editingId == null) repository.addTransaction(entity) else repository.updateTransaction(entity)
+            onDone()
+        }
+    }
+
+    fun delete(onDone: () -> Unit) {
+        val id = _uiState.value.editingId ?: return
+        viewModelScope.launch {
+            val tx = repository.observeTransactions().first().firstOrNull { it.id == id } ?: return@launch
+            repository.deleteTransaction(tx)
+            onDone()
+        }
+    }
+
+    private fun editExpression(transform: (String) -> String) {
+        _uiState.update { state ->
+            withSecondary(state.copy(expression = transform(state.expression), error = null))
+        }
+    }
+
+    private fun withSecondary(state: EntryUiState): EntryUiState {
+        if (state.type != TransactionType.TRANSFER || state.secondaryTouched) return state
+        return state.copy(secondaryText = suggestSecondary(state).orEmpty())
+    }
+
+    private fun suggestSecondary(state: EntryUiState): String? {
+        val amount = AmountExpression.evaluate(state.expression) ?: return null
+        val from = state.accounts.firstOrNull { it.id == state.accountId } ?: return null
+        val to = state.accounts.firstOrNull { it.id == state.toAccountId } ?: return null
+        if (from.currency == to.currency) return null
+        val base = Rates.toBase(Money.toMinor(amount), from.currency, state.rates)
+        return CurrencyFormat.plain(Rates.fromBase(base, to.currency, state.rates))
+    }
+
+    private fun initialState(
+        accounts: List<AccountEntity>,
+        categories: List<CategoryEntity>,
+        rates: List<ExchangeRateEntity>,
+        txs: List<TransactionEntity>,
+    ): EntryUiState {
+        val visible = accounts.filter { !it.archived }
+        val editing = request.transactionId?.let { id -> txs.firstOrNull { it.id == id } }
+        if (editing != null) {
+            val category = categories.firstOrNull { it.id == editing.categoryId }
+            val parent = category?.parentId
+            return EntryUiState(
+                type = editing.type,
+                accounts = accounts.filter { !it.archived || it.id == editing.accountId || it.id == editing.toAccountId },
+                categories = categories,
+                rates = rates,
+                accountId = editing.accountId,
+                toAccountId = editing.toAccountId,
+                categoryId = parent ?: category?.id,
+                subcategoryId = if (parent != null) category.id else null,
+                expression = CurrencyFormat.plain(editing.amountMinor),
+                secondaryText = editing.amount2Minor?.let(CurrencyFormat::plain).orEmpty(),
+                secondaryTouched = editing.type == TransactionType.TRANSFER,
+                note = editing.note.orEmpty(),
+                date = LocalDate.ofEpochDay(editing.dateEpochDay),
+                editingId = editing.id,
+                ready = true,
+            )
+        }
+        val type = request.type
+        val kind = if (type == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
+        val requested = categories.firstOrNull { it.id == request.categoryId }
+        val parentId = requested?.parentId ?: requested?.id
+            ?: categories.firstOrNull { it.parentId == null && it.type == kind }?.id
+        val subId = if (requested?.parentId != null) requested.id else null
+        val accountId = request.accountId ?: visible.firstOrNull { it.type == AccountType.REGULAR }?.id ?: visible.firstOrNull()?.id
+        val toAccountId = visible.firstOrNull { it.id != accountId }?.id
+        return EntryUiState(
+            type = type,
+            accounts = visible,
+            categories = categories,
+            rates = rates,
+            accountId = accountId,
+            toAccountId = toAccountId,
+            categoryId = if (type == TransactionType.TRANSFER) null else parentId,
+            subcategoryId = if (type == TransactionType.TRANSFER) null else subId,
+            ready = true,
+        )
+    }
+
+    companion object {
+        fun factory(request: EntryRequest): ViewModelProvider.Factory =
+            object : ViewModelProvider.Factory {
+                @Suppress("UNCHECKED_CAST")
+                override fun <T : ViewModel> create(modelClass: Class<T>): T = EntryViewModel(request) as T
+            }
+    }
+}

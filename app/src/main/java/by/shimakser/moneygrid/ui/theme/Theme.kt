@@ -1,58 +1,52 @@
 package by.shimakser.moneygrid.ui.theme
 
-import android.app.Activity
-import android.os.Build
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.graphics.Color
 
-private val DarkColorScheme = darkColorScheme(
-    primary = Purple80,
-    secondary = PurpleGrey80,
-    tertiary = Pink80
+private val MoneyGridDarkColors = darkColorScheme(
+    primary = GridTeal,
+    onPrimary = Color(0xFF0E0F11),
+    secondary = GridBlue,
+    onSecondary = Color(0xFF0E0F11),
+    tertiary = GridBlue,
+    background = GridBackground,
+    onBackground = GridOnSurface,
+    surface = GridSurface,
+    onSurface = GridOnSurface,
+    surfaceVariant = GridSurfaceVariant,
+    onSurfaceVariant = GridOnSurfaceVariant,
+    outline = GridOutline,
+    error = ExpenseRed,
 )
 
-private val LightColorScheme = lightColorScheme(
-    primary = Purple40,
-    secondary = PurpleGrey40,
-    tertiary = Pink40
-
-    /* Other default colors to override
-    background = Color(0xFFFFFBFE),
-    surface = Color(0xFFFFFBFE),
-    onPrimary = Color.White,
-    onSecondary = Color.White,
-    onTertiary = Color.White,
-    onBackground = Color(0xFF1C1B1F),
-    onSurface = Color(0xFF1C1B1F),
-    */
+private val MoneyGridLightColors = lightColorScheme(
+    primary = GridTeal,
+    onPrimary = Color(0xFF0E0F11),
+    secondary = GridBlue,
+    onSecondary = Color(0xFF0E0F11),
+    tertiary = GridBlue,
+    background = Color(0xFFF2F3F5),
+    onBackground = Color(0xFF1B1C1F),
+    surface = Color(0xFFFFFFFF),
+    onSurface = Color(0xFF1B1C1F),
+    surfaceVariant = Color(0xFFE6E8EC),
+    onSurfaceVariant = Color(0xFF5C616A),
+    outline = Color(0xFFD0D3D8),
+    error = ExpenseRed,
 )
 
 @Composable
 fun MoneyGridTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
-    // Dynamic color is available on Android 12+
-    dynamicColor: Boolean = true,
-    content: @Composable () -> Unit
+    content: @Composable () -> Unit,
 ) {
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            val context = LocalContext.current
-            if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-        }
-
-        darkTheme -> DarkColorScheme
-        else -> LightColorScheme
-    }
-
     MaterialTheme(
-        colorScheme = colorScheme,
+        colorScheme = if (darkTheme) MoneyGridDarkColors else MoneyGridLightColors,
         typography = Typography,
-        content = content
+        content = content,
     )
 }
