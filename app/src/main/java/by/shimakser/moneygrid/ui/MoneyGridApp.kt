@@ -195,8 +195,8 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                 composable(TopLevelDestination.Categories.route) {
                     CategoriesScreen(
                         month = month,
-                        onAddTransaction = { categoryId ->
-                            entry = EntryRequest(categoryId = categoryId, type = TransactionType.EXPENSE)
+                        onAddTransaction = { categoryId, type ->
+                            entry = EntryRequest(categoryId = categoryId, type = type)
                         },
                         onShowOperations = { categoryId ->
                             shell.setOperationFilter(categoryId)

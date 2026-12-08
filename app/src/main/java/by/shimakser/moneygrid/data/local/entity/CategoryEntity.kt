@@ -27,4 +27,7 @@ data class CategoryEntity(
     val iconKey: String = "tag",
     val colorHex: String = "#607D8B",
     val sortOrder: Int = 0,
+    val archived: Boolean = false,
+    /** Currency of amounts entered for this category. The account may use another. */
+    val currency: String = "BYN",
 )

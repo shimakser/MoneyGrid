@@ -50,10 +50,12 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import by.shimakser.moneygrid.data.local.entity.AccountEntity
 import by.shimakser.moneygrid.data.local.entity.CategoryEntity
 import by.shimakser.moneygrid.data.model.CategoryType
+import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.UiDates
 import by.shimakser.moneygrid.ui.common.Visuals
+import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import java.time.LocalDate
@@ -88,24 +90,28 @@ fun QuickEntrySheet(
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SelectorRow(state, viewModel)
             SubcategoryRow(state, viewModel::setSubcategory)
-            Text(
-                text = typeLabel(state.type),
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
-                textAlign = TextAlign.Center,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Text(
-                text = amountLabel(state),
-                modifier = Modifier.fillMaxWidth(),
-                textAlign = TextAlign.Center,
-                fontSize = 36.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = when (state.type) {
-                    TransactionType.EXPENSE -> ExpenseRed
-                    TransactionType.INCOME -> IncomeGreen
-                    TransactionType.TRANSFER -> MaterialTheme.colorScheme.onSurface
-                },
-            )
+            if (state.type != TransactionType.TRANSFER && categoryCurrenciesDiffer(state)) {
+                DualAmount(state, english, viewModel)
+            } else {
+                Text(
+                    text = typeLabel(state.type),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = amountLabel(state),
+                    modifier = Modifier.fillMaxWidth(),
+                    textAlign = TextAlign.Center,
+                    fontSize = 36.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = when (state.type) {
+                        TransactionType.EXPENSE -> ExpenseRed
+                        TransactionType.INCOME -> IncomeGreen
+                        TransactionType.TRANSFER -> MaterialTheme.colorScheme.onSurface
+                    },
+                )
+            }
             if (state.type == TransactionType.TRANSFER && currenciesDiffer(state)) {
                 OutlinedTextField(
                     value = state.secondaryText,
@@ -126,7 +132,7 @@ fun QuickEntrySheet(
                 Text(state.error!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
             }
             Keypad(
-                currency = state.accounts.firstOrNull { it.id == state.accountId }?.currency ?: "BYN",
+                currency = keypadCurrency(state),
                 onDigit = viewModel::onDigit,
                 onDot = viewModel::onDot,
                 onOperator = viewModel::onOperator,
@@ -196,51 +202,56 @@ private fun TypeSwitch(selected: TransactionType, onSelect: (TransactionType) ->
 @Composable
 private fun SelectorRow(state: EntryUiState, viewModel: EntryViewModel) {
     var picking by remember { mutableStateOf<PickTarget?>(null) }
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     val account = state.accounts.firstOrNull { it.id == state.accountId }
     val category = state.categories.firstOrNull { it.id == state.categoryId }
     val toAccount = state.accounts.firstOrNull { it.id == state.toAccountId }
+    val categoryOnLeft = state.type == TransactionType.INCOME
+    val accountChip = Triple(
+        tr(english, if (categoryOnLeft) "На счёт" else "Со счёта", if (categoryOnLeft) "To account" else "From account"),
+        account?.name ?: tr(english, "Счёт", "Account"),
+        PickTarget.ACCOUNT,
+    )
+    val categoryChip = Triple(
+        tr(english, if (categoryOnLeft) "Из категории" else "На категорию", if (categoryOnLeft) "From category" else "To category"),
+        category?.name ?: tr(english, "Категория", "Category"),
+        PickTarget.CATEGORY,
+    )
+    val left = if (categoryOnLeft) categoryChip else accountChip
+    val right = when {
+        state.type == TransactionType.TRANSFER -> Triple(
+            tr(english, "На счёт", "To account"),
+            toAccount?.name ?: tr(english, "Счёт", "Account"),
+            PickTarget.TO_ACCOUNT,
+        )
+        categoryOnLeft -> accountChip
+        else -> categoryChip
+    }
     Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
     Row(Modifier.fillMaxWidth().padding(top = 22.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SelectorChip(
-            caption = "Со счёта",
-            title = account?.name ?: "Счёт",
-            color = account?.let { Visuals.color(it.colorHex) } ?: MaterialTheme.colorScheme.surfaceVariant,
-            modifier = Modifier.weight(1f),
-            onClick = { picking = PickTarget.ACCOUNT },
-        )
-        if (state.type == TransactionType.TRANSFER) {
-            SelectorChip(
-                caption = "На счёт",
-                title = toAccount?.name ?: "Счёт",
-                color = toAccount?.let { Visuals.color(it.colorHex) } ?: MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.weight(1f),
-                onClick = { picking = PickTarget.TO_ACCOUNT },
-            )
-        } else {
-            SelectorChip(
-                caption = "На категорию",
-                title = category?.name ?: "Категория",
-                color = category?.let { Visuals.color(it.colorHex) } ?: MaterialTheme.colorScheme.surfaceVariant,
-                modifier = Modifier.weight(1f),
-                onClick = { picking = PickTarget.CATEGORY },
-            )
+        listOf(left, right).forEach { (caption, title, target) ->
+            val color = when (target) {
+                PickTarget.ACCOUNT -> account?.let { Visuals.color(it.colorHex) }
+                PickTarget.TO_ACCOUNT -> toAccount?.let { Visuals.color(it.colorHex) }
+                PickTarget.CATEGORY -> category?.let { Visuals.color(it.colorHex) }
+            } ?: MaterialTheme.colorScheme.surfaceVariant
+            SelectorChip(caption, title, color, Modifier.weight(1f)) { picking = target }
         }
     }
     Row(Modifier.fillMaxWidth()) {
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            Bubble(account?.iconKey ?: "wallet", account?.let { Visuals.color(it.colorHex) } ?: MaterialTheme.colorScheme.primary) {
-                picking = PickTarget.ACCOUNT
+        listOf(left, right).forEach { (_, _, target) ->
+            val key = when (target) {
+                PickTarget.ACCOUNT -> account?.iconKey ?: "wallet"
+                PickTarget.TO_ACCOUNT -> toAccount?.iconKey ?: "card"
+                PickTarget.CATEGORY -> category?.iconKey ?: "tag"
             }
-        }
-        Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-            val rightKey = if (state.type == TransactionType.TRANSFER) toAccount?.iconKey ?: "card" else category?.iconKey ?: "tag"
-            val rightColor = if (state.type == TransactionType.TRANSFER) {
-                toAccount?.let { Visuals.color(it.colorHex) }
-            } else {
-                category?.let { Visuals.color(it.colorHex) }
+            val color = when (target) {
+                PickTarget.ACCOUNT -> account?.let { Visuals.color(it.colorHex) }
+                PickTarget.TO_ACCOUNT -> toAccount?.let { Visuals.color(it.colorHex) }
+                PickTarget.CATEGORY -> category?.let { Visuals.color(it.colorHex) }
             } ?: MaterialTheme.colorScheme.primary
-            Bubble(rightKey, rightColor) {
-                picking = if (state.type == TransactionType.TRANSFER) PickTarget.TO_ACCOUNT else PickTarget.CATEGORY
+            Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                Bubble(key, color) { picking = target }
             }
         }
     }
@@ -293,7 +304,7 @@ private fun SelectorChip(caption: String, title: String, color: Color, modifier:
 
 @Composable
 private fun SubcategoryRow(state: EntryUiState, onSelect: (Long?) -> Unit) {
-    val children = state.categories.filter { it.parentId == state.categoryId }
+    val children = state.categories.filter { it.parentId == state.categoryId && (!it.archived || it.id == state.subcategoryId) }
     if (state.type == TransactionType.TRANSFER || children.isEmpty()) return
     Row(
         Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 10.dp),
@@ -455,7 +466,72 @@ private fun PickLine(title: String, onClick: () -> Unit) {
 
 private fun parentCategories(state: EntryUiState): List<CategoryEntity> {
     val kind = if (state.type == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
-    return state.categories.filter { it.parentId == null && it.type == kind }
+    return state.categories.filter {
+        it.parentId == null && it.type == kind && (!it.archived || it.id == state.categoryId)
+    }
+}
+
+@Composable
+private fun DualAmount(state: EntryUiState, english: Boolean, viewModel: EntryViewModel) {
+    val category = state.categories.firstOrNull { it.id == state.categoryId }
+    val account = state.accounts.firstOrNull { it.id == state.accountId }
+    val income = state.type == TransactionType.INCOME
+    val leftLabel = tr(english, if (income) "Доход" else "Расход", if (income) "Income" else "Expense")
+    val rightLabel = tr(english, if (income) "Зачисление" else "Списание", if (income) "Deposit" else "Withdrawal")
+    val tint = if (income) IncomeGreen else ExpenseRed
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AmountCard(
+            leftLabel,
+            "${CurrencyFormat.symbol(category?.currency ?: "BYN")} ${AmountExpression.display(state.expression)}",
+            tint,
+            selected = !state.focusSecondary,
+            modifier = Modifier.weight(1f),
+            onClick = viewModel::focusPrimary,
+        )
+        AmountCard(
+            rightLabel,
+            "${CurrencyFormat.symbol(account?.currency ?: "BYN")} ${state.secondaryText.ifBlank { "0" }}",
+            tint,
+            selected = state.focusSecondary,
+            modifier = Modifier.weight(1f),
+            onClick = viewModel::focusSecondaryField,
+        )
+    }
+}
+
+@Composable
+private fun AmountCard(
+    label: String,
+    value: String,
+    tint: Color,
+    selected: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(if (selected) tint.copy(alpha = 0.25f) else MaterialTheme.colorScheme.surfaceVariant)
+            .clickable(onClick = onClick)
+            .padding(vertical = 10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+        Text(value, color = tint, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleLarge)
+    }
+}
+
+private fun categoryCurrenciesDiffer(state: EntryUiState): Boolean {
+    if (state.type == TransactionType.TRANSFER) return false
+    val account = state.accounts.firstOrNull { it.id == state.accountId }?.currency ?: return false
+    val category = state.categories.firstOrNull { it.id == state.categoryId }?.currency ?: return false
+    return account != category
+}
+
+private fun keypadCurrency(state: EntryUiState): String {
+    val account = state.accounts.firstOrNull { it.id == state.accountId }?.currency ?: "BYN"
+    val category = state.categories.firstOrNull { it.id == state.categoryId }?.currency ?: account
+    return if (categoryCurrenciesDiffer(state) && !state.focusSecondary) category else account
 }
 
 private fun typeLabel(type: TransactionType): String = when (type) {

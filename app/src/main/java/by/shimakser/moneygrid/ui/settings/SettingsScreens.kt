@@ -41,6 +41,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.Switch
@@ -49,6 +50,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -140,6 +142,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             ReminderScheduler.apply(context, ServiceLocator.settings.current)
         }
     }
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
     Column(
         Modifier
             .fillMaxSize()
@@ -225,6 +228,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             ) { dialog = "month" }
         }
     }
+    }
     when (dialog) {
         "language" -> ChoiceDialog(tr(english, "Язык", "Language"), listOf("RU" to "Русский", "EN" to "English"), settings.language.name, { dialog = null }) {
             ServiceLocator.settings.update { current -> current.copy(language = if (it == "EN") AppLanguage.EN else AppLanguage.RU) }
@@ -307,6 +311,7 @@ fun DataScreen(onBack: () -> Unit) {
     val exportCsv = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/csv")) { uri ->
         if (uri != null) scope.launch { DataTools.exportCsv(context, uri) }
     }
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
     Column(
         Modifier
             .fillMaxSize()
@@ -359,6 +364,7 @@ fun DataScreen(onBack: () -> Unit) {
             }
         }
     }
+    }
     if (confirmDelete) {
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
@@ -407,6 +413,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
     val english = ServiceLocator.settings.settings.collectAsState().value.english
     var pin by remember { mutableStateOf("") }
     var error by remember { mutableStateOf(false) }
+    CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
     Column(
         Modifier
             .fillMaxSize()
@@ -452,6 +459,7 @@ fun LockScreen(onUnlocked: () -> Unit) {
                 }
             }
         }
+    }
     }
 }
 

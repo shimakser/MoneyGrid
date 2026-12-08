@@ -1,10 +1,14 @@
 package by.shimakser.moneygrid.data.repository
 
 import by.shimakser.moneygrid.data.local.MoneyGridDatabase
+import androidx.room.withTransaction
 import by.shimakser.moneygrid.data.local.entity.AccountEntity
 import by.shimakser.moneygrid.data.local.entity.BudgetEntity
 import by.shimakser.moneygrid.data.local.entity.CategoryEntity
 import by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity
+import by.shimakser.moneygrid.data.local.entity.GoalAccountEntity
+import by.shimakser.moneygrid.data.local.entity.GoalEntity
+import by.shimakser.moneygrid.data.local.entity.MonthRateEntity
 import by.shimakser.moneygrid.data.local.entity.PlanEntity
 import by.shimakser.moneygrid.data.local.entity.TransactionEntity
 import by.shimakser.moneygrid.data.model.AccountWithBalance
@@ -26,6 +30,8 @@ class MoneyRepository(private val db: MoneyGridDatabase) {
     private val budgetDao = db.budgetDao()
     private val rateDao = db.exchangeRateDao()
     private val planDao = db.planDao()
+    private val goalDao = db.goalDao()
+    private val monthRateDao = db.monthRateDao()
 
     // --- Observing ---
 
@@ -40,6 +46,12 @@ class MoneyRepository(private val db: MoneyGridDatabase) {
     fun observeRates(): Flow<List<ExchangeRateEntity>> = rateDao.observeAll()
 
     fun observePlans(): Flow<List<PlanEntity>> = planDao.observeAll()
+
+    fun observeGoals(): Flow<List<GoalEntity>> = goalDao.observeAll()
+
+    fun observeGoalLinks(): Flow<List<GoalAccountEntity>> = goalDao.observeLinks()
+
+    fun observeMonthRates(): Flow<List<MonthRateEntity>> = monthRateDao.observeAll()
 
     /**
      * Accounts with their current balance, recomputed whenever accounts or
@@ -92,6 +104,14 @@ class MoneyRepository(private val db: MoneyGridDatabase) {
     suspend fun addCategory(category: CategoryEntity): Long = categoryDao.insert(category)
     suspend fun updateCategory(category: CategoryEntity) = categoryDao.update(category)
     suspend fun deleteCategory(category: CategoryEntity) = categoryDao.delete(category)
+
+    suspend fun mergeCategory(sourceId: Long, targetId: Long) {
+        db.withTransaction {
+            transactionDao.moveCategory(sourceId, targetId)
+            val source = categoryDao.find(sourceId) ?: return@withTransaction
+            categoryDao.delete(source)
+        }
+    }
 
     suspend fun addTransaction(transaction: TransactionEntity): Long = transactionDao.insert(transaction)
     suspend fun updateTransaction(transaction: TransactionEntity) = transactionDao.update(transaction)
@@ -162,6 +182,44 @@ class MoneyRepository(private val db: MoneyGridDatabase) {
     suspend fun updatePlan(plan: PlanEntity) = planDao.update(plan)
 
     suspend fun deletePlan(plan: PlanEntity) = planDao.delete(plan)
+
+    suspend fun saveGoal(
+        existingId: Long?,
+        name: String,
+        targetMinor: Long,
+        currency: String,
+        contributions: String,
+        accountIds: List<Long>,
+    ) {
+        db.withTransaction {
+            val entity = GoalEntity(
+                id = existingId ?: 0L,
+                name = name,
+                targetMinor = targetMinor,
+                currency = currency,
+                contributions = contributions.ifBlank { GoalEntity.DEFAULT_CONTRIBUTIONS },
+            )
+            val id = if (existingId == null) goalDao.insert(entity) else {
+                goalDao.update(entity)
+                existingId
+            }
+            goalDao.clearLinks(id)
+            val links = accountIds.distinct().map { GoalAccountEntity(goalId = id, accountId = it) }
+            if (links.isNotEmpty()) goalDao.insertLinks(links)
+        }
+    }
+
+    suspend fun deleteGoal(goal: GoalEntity) = goalDao.delete(goal)
+
+    suspend fun setMonthRate(periodKey: Int, bynPerUsd: Double?) {
+        if (bynPerUsd == null || bynPerUsd <= 0.0) {
+            monthRateDao.delete(periodKey, "USD")
+        } else {
+            monthRateDao.upsert(
+                MonthRateEntity(periodKey = periodKey, currency = "USD", bynPerUnit = bynPerUsd),
+            )
+        }
+    }
 
     // --- Seeding ---
 

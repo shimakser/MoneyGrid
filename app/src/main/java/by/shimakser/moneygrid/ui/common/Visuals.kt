@@ -35,6 +35,11 @@ object Visuals {
 
     val accountIcons: List<String> = listOf("card", "wallet", "safe", "cash", "bank")
 
+    val categoryIcons: List<String> = listOf(
+        "flask", "cart", "restaurant", "bus", "health", "leisure", "gift", "candy",
+        "hobby", "subscriptions", "home", "percent", "vacation", "salary", "wallet", "card",
+    )
+
     fun color(hex: String): Color = try {
         Color(android.graphics.Color.parseColor(hex))
     } catch (_: IllegalArgumentException) {

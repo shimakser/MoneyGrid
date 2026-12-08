@@ -44,7 +44,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           tag="v1.0.${{ github.run_number }}"
-          apk=$(find app/build/outputs/apk/release -name 'moneygrid-*.apk' -print -quit)
+          apk=$(find app/build/outputs/apk/release -name '*.apk' -print -quit)
           aab=$(find app/build/outputs/bundle/release -name '*.aab' -print -quit)
           test -n "$apk"
           test -n "$aab"
@@ -55,5 +55,5 @@ jobs:
           gh release create "$tag" \
             "$apk" \
             "$named_aab" \
-            --title "moneygrid $tag" \
+            --title "MoneyGrid $tag" \
             --notes "Built from ${{ github.sha }}."

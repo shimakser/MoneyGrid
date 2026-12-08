@@ -29,7 +29,7 @@ object ServiceLocator {
 
     val database: MoneyGridDatabase by lazy {
         Room.databaseBuilder(appContext, MoneyGridDatabase::class.java, MoneyGridDatabase.NAME)
-            .addMigrations(MIGRATION_2_3)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
             .fallbackToDestructiveMigration(dropAllTables = true)
             .build()
     }
@@ -53,6 +53,54 @@ object ServiceLocator {
                 )
                 """.trimIndent(),
             )
+        }
+    }
+
+    private val MIGRATION_3_4 = object : Migration(3, 4) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS goals (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    name TEXT NOT NULL,
+                    targetMinor INTEGER NOT NULL,
+                    currency TEXT NOT NULL,
+                    contributions TEXT NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS goal_accounts (
+                    goalId INTEGER NOT NULL,
+                    accountId INTEGER NOT NULL,
+                    PRIMARY KEY(goalId, accountId),
+                    FOREIGN KEY(goalId) REFERENCES goals(id) ON UPDATE NO ACTION ON DELETE CASCADE,
+                    FOREIGN KEY(accountId) REFERENCES accounts(id) ON UPDATE NO ACTION ON DELETE CASCADE
+                )
+                """.trimIndent(),
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS index_goal_accounts_accountId ON goal_accounts(accountId)")
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS month_rates (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    periodKey INTEGER NOT NULL,
+                    currency TEXT NOT NULL,
+                    bynPerUnit REAL NOT NULL
+                )
+                """.trimIndent(),
+            )
+            db.execSQL(
+                "CREATE UNIQUE INDEX IF NOT EXISTS index_month_rates_periodKey_currency ON month_rates(periodKey, currency)",
+            )
+        }
+    }
+
+    private val MIGRATION_4_5 = object : Migration(4, 5) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE categories ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            db.execSQL("ALTER TABLE categories ADD COLUMN currency TEXT NOT NULL DEFAULT 'BYN'")
         }
     }
 }

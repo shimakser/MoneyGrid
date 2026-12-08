@@ -133,4 +133,29 @@ object Ledger {
     }
 
     fun dayOf(epochDay: Long): LocalDate = LocalDate.ofEpochDay(epochDay)
+
+    /**
+     * Account balance after every operation on or before [throughEpochDay].
+     * ponytail: the opening balance has no date, so it is included in every month.
+     */
+    fun balanceThrough(
+        initialMinor: Long,
+        accountId: Long,
+        txs: List<TransactionEntity>,
+        throughEpochDay: Long,
+    ): Long {
+        var balance = initialMinor
+        for (tx in txs) {
+            if (tx.dateEpochDay > throughEpochDay) continue
+            when (tx.type) {
+                TransactionType.INCOME -> if (tx.accountId == accountId) balance += tx.amountMinor
+                TransactionType.EXPENSE -> if (tx.accountId == accountId) balance -= tx.amountMinor
+                TransactionType.TRANSFER -> {
+                    if (tx.accountId == accountId) balance -= tx.amountMinor
+                    if (tx.toAccountId == accountId) balance += tx.amount2Minor ?: tx.amountMinor
+                }
+            }
+        }
+        return balance
+    }
 }

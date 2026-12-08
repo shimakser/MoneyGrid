@@ -43,6 +43,7 @@ data class EntryUiState(
     val expression: String = "",
     val secondaryText: String = "",
     val secondaryTouched: Boolean = false,
+    val focusSecondary: Boolean = false,
     val note: String = "",
     val date: LocalDate = LocalDate.now(),
     val error: String? = null,
@@ -103,7 +104,12 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
     fun setAccount(id: Long) = _uiState.update { withSecondary(it.copy(accountId = id, error = null, secondaryTouched = false)) }
     fun setToAccount(id: Long) = _uiState.update { withSecondary(it.copy(toAccountId = id, error = null, secondaryTouched = false)) }
 
-    fun setCategory(id: Long) = _uiState.update { it.copy(categoryId = id, subcategoryId = null, error = null) }
+    fun setCategory(id: Long) = _uiState.update {
+        withSecondary(it.copy(categoryId = id, subcategoryId = null, error = null, secondaryTouched = false))
+    }
+
+    fun focusPrimary() = _uiState.update { it.copy(focusSecondary = false) }
+    fun focusSecondaryField() = _uiState.update { it.copy(focusSecondary = true) }
     fun setSubcategory(id: Long?) = _uiState.update { state ->
         val next = if (state.subcategoryId == id) null else id
         state.copy(subcategoryId = next, error = null)
@@ -141,13 +147,27 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
                     _uiState.update { it.copy(error = "Выберите категорию") }
                     return
                 }
-                val base = Rates.toBase(minor, account.currency, state.rates)
+                val categoryCurrency = state.categories.firstOrNull { it.id == state.categoryId }?.currency ?: Money.BASE_CURRENCY
+                val dual = categoryCurrency != account.currency
+                val accountMinor = if (dual) {
+                    Money.toMinorOrNull(state.secondaryText) ?: run {
+                        _uiState.update { it.copy(error = "Введите сумму на счёте") }
+                        return
+                    }
+                } else {
+                    minor
+                }
+                val base = when {
+                    !dual -> Rates.toBase(accountMinor, account.currency, state.rates)
+                    categoryCurrency == Money.BASE_CURRENCY -> minor
+                    else -> Rates.toBase(minor, categoryCurrency, state.rates)
+                }
                 TransactionEntity(
                     id = state.editingId ?: 0L,
                     type = state.type,
                     dateEpochDay = state.date.toEpochDay(),
                     accountId = account.id,
-                    amountMinor = minor,
+                    amountMinor = accountMinor,
                     currency = account.currency,
                     amount2Minor = base,
                     currency2 = Money.BASE_CURRENCY,
@@ -204,13 +224,46 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
 
     private fun editExpression(transform: (String) -> String) {
         _uiState.update { state ->
-            withSecondary(state.copy(expression = transform(state.expression), error = null))
+            if (state.focusSecondary && categoryCurrenciesDiffer(state)) {
+                state.copy(
+                    secondaryText = transform(state.secondaryText),
+                    secondaryTouched = true,
+                    error = null,
+                )
+            } else {
+                withSecondary(state.copy(expression = transform(state.expression), error = null))
+            }
         }
     }
 
     private fun withSecondary(state: EntryUiState): EntryUiState {
-        if (state.type != TransactionType.TRANSFER || state.secondaryTouched) return state
-        return state.copy(secondaryText = suggestSecondary(state).orEmpty())
+        if (state.secondaryTouched) return state
+        val suggested = if (state.type == TransactionType.TRANSFER) {
+            suggestSecondary(state)
+        } else {
+            suggestAccountAmount(state)
+        }
+        return if (suggested == null) state else state.copy(secondaryText = suggested)
+    }
+
+    private fun categoryCurrenciesDiffer(state: EntryUiState): Boolean {
+        if (state.type == TransactionType.TRANSFER) return false
+        val account = state.accounts.firstOrNull { it.id == state.accountId }?.currency ?: return false
+        val category = state.categories.firstOrNull { it.id == state.categoryId }?.currency ?: return false
+        return account != category
+    }
+
+    private fun suggestAccountAmount(state: EntryUiState): String? {
+        if (!categoryCurrenciesDiffer(state)) return null
+        val amount = AmountExpression.evaluate(state.expression) ?: return null
+        val category = state.categories.firstOrNull { it.id == state.categoryId } ?: return null
+        val account = state.accounts.firstOrNull { it.id == state.accountId } ?: return null
+        val base = if (category.currency == Money.BASE_CURRENCY) {
+            Money.toMinor(amount)
+        } else {
+            Rates.toBase(Money.toMinor(amount), category.currency, state.rates)
+        }
+        return CurrencyFormat.plain(Rates.fromBase(base, account.currency, state.rates))
     }
 
     private fun suggestSecondary(state: EntryUiState): String? {
@@ -233,6 +286,24 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
         if (editing != null) {
             val category = categories.firstOrNull { it.id == editing.categoryId }
             val parent = category?.parentId
+            val parentCategory = categories.firstOrNull { it.id == (parent ?: category?.id) }
+            val account = accounts.firstOrNull { it.id == editing.accountId }
+            val categoryCurrency = parentCategory?.currency ?: Money.BASE_CURRENCY
+            val dual = editing.type != TransactionType.TRANSFER &&
+                account != null &&
+                account.currency != categoryCurrency
+            val categoryExpression = when {
+                !dual -> CurrencyFormat.plain(editing.amountMinor)
+                categoryCurrency == Money.BASE_CURRENCY && editing.amount2Minor != null ->
+                    CurrencyFormat.plain(editing.amount2Minor)
+                else -> CurrencyFormat.plain(
+                    Rates.fromBase(
+                        Rates.toBase(editing.amountMinor, account?.currency ?: editing.currency, rates),
+                        categoryCurrency,
+                        rates,
+                    ),
+                )
+            }
             return EntryUiState(
                 type = editing.type,
                 accounts = accounts.filter { !it.archived || it.id == editing.accountId || it.id == editing.toAccountId },
@@ -242,9 +313,13 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
                 toAccountId = editing.toAccountId,
                 categoryId = parent ?: category?.id,
                 subcategoryId = if (parent != null) category.id else null,
-                expression = CurrencyFormat.plain(editing.amountMinor),
-                secondaryText = editing.amount2Minor?.let(CurrencyFormat::plain).orEmpty(),
-                secondaryTouched = editing.type == TransactionType.TRANSFER,
+                expression = categoryExpression,
+                secondaryText = when {
+                    editing.type == TransactionType.TRANSFER -> editing.amount2Minor?.let(CurrencyFormat::plain).orEmpty()
+                    dual -> CurrencyFormat.plain(editing.amountMinor)
+                    else -> ""
+                },
+                secondaryTouched = editing.type == TransactionType.TRANSFER || dual,
                 note = editing.note.orEmpty(),
                 date = LocalDate.ofEpochDay(editing.dateEpochDay),
                 editingId = editing.id,

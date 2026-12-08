@@ -2,6 +2,7 @@ package by.shimakser.moneygrid.ui.screens.budget
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -21,6 +22,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -204,6 +206,8 @@ class BudgetViewModel : ViewModel() {
     }
 }
 
+private enum class BudgetPage { PLAN, ANALYSIS }
+
 @Composable
 fun BudgetScreen(
     month: YearMonth,
@@ -211,62 +215,25 @@ fun BudgetScreen(
     viewModel: BudgetViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    var page by rememberSaveable { mutableStateOf(BudgetPage.PLAN) }
     var target by remember { mutableStateOf<BudgetTarget?>(null) }
     var showOthers by remember { mutableStateOf(false) }
     LaunchedEffect(month) { viewModel.setMonth(month) }
 
-    Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        SectionHeader("Расходы", "потрачено ${state.expenseSpentText}", "бюджет ${state.expenseBudgetText}")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-            state.chips.forEach { chip ->
-                MiniChip(chip) {
-                    if (chip.isOther) showOthers = true else if (chip.id != null) {
-                        target = BudgetTarget("category", chip.id, Money.BASE_CURRENCY, chip.name)
-                    }
+    Column(modifier.fillMaxSize()) {
+        BudgetPages(page) { page = it }
+        if (page == BudgetPage.ANALYSIS) {
+            AnalysisScreen(month = month, modifier = Modifier.weight(1f))
+        } else {
+            BudgetPlan(state, Modifier.weight(1f), onChip = { chip ->
+                if (chip.isOther) showOthers = true else if (chip.id != null) {
+                    target = BudgetTarget("category", chip.id, Money.BASE_CURRENCY, chip.name)
                 }
-            }
-        }
-        SectionHeader("Сбережения", "отложено ${state.savingsFlowText}", "бюджет ${state.savingsBudgetText}")
-        Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
-            state.savings.forEach { row ->
-                Column(
-                    Modifier.weight(1f).clickable {
-                        target = BudgetTarget("account", row.accountId, row.currency, row.name)
-                    }.padding(8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
-                    Box(Modifier.size(48.dp).clip(CircleShape).background(Visuals.color(row.colorHex)), contentAlignment = Alignment.Center) {
-                        androidx.compose.material3.Icon(Visuals.icon(row.iconKey), null, tint = Color.White)
-                    }
-                    Text(row.name, style = MaterialTheme.typography.labelMedium)
-                    Text(row.flowText, color = if (row.positive) IncomeGreen else ExpenseRed, fontWeight = FontWeight.SemiBold)
-                }
-            }
-        }
-        SectionHeader("Доходы", "получено ${state.incomeReceivedText}", "бюджет ${state.incomeBudgetText}")
-        state.incomes.forEach { row ->
-            Row(
-                Modifier.fillMaxWidth().clickable {
-                    target = BudgetTarget("category", row.categoryId, Money.BASE_CURRENCY, row.name)
-                }.padding(horizontal = 16.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Box(Modifier.size(44.dp).clip(CircleShape).background(Visuals.color(row.colorHex)), contentAlignment = Alignment.Center) {
-                    androidx.compose.material3.Icon(Visuals.icon(row.iconKey), null, tint = Color.White)
-                }
-                Text(row.name, modifier = Modifier.padding(start = 12.dp).weight(1f))
-                Text(row.amountText, color = IncomeGreen, fontWeight = FontWeight.SemiBold)
-            }
-        }
-        if (state.promptIncome) {
-            Text(
-                "Введите ожидаемую сумму дохода",
-                modifier = Modifier.fillMaxWidth().clickable {
-                    val first = state.incomes.firstOrNull() ?: return@clickable
-                    target = BudgetTarget("category", first.categoryId, Money.BASE_CURRENCY, first.name)
-                }.background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
-                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
-            )
+            }, onIncome = { row ->
+                target = BudgetTarget("category", row.categoryId, Money.BASE_CURRENCY, row.name)
+            }, onSavings = { row ->
+                target = BudgetTarget("account", row.accountId, row.currency, row.name)
+            })
         }
     }
 
@@ -291,6 +258,82 @@ fun BudgetScreen(
 }
 
 @Composable
+private fun BudgetPages(page: BudgetPage, onSelect: (BudgetPage) -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        BudgetTab("Бюджет", page == BudgetPage.PLAN) { onSelect(BudgetPage.PLAN) }
+        BudgetTab("Анализ", page == BudgetPage.ANALYSIS) { onSelect(BudgetPage.ANALYSIS) }
+    }
+}
+
+@Composable
+private fun BudgetTab(title: String, selected: Boolean, onClick: () -> Unit) {
+    Column(Modifier.clickable(onClick = onClick), horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(
+            title,
+            color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+        )
+        Box(
+            Modifier.padding(top = 6.dp).size(width = 72.dp, height = 2.dp)
+                .background(if (selected) MaterialTheme.colorScheme.secondary else Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun BudgetPlan(
+    state: BudgetUiState,
+    modifier: Modifier,
+    onChip: (BudgetChipUi) -> Unit,
+    onIncome: (IncomeRowUi) -> Unit,
+    onSavings: (SavingsRowUi) -> Unit,
+) {
+    Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+        SectionHeader("Расходы", "расход ${state.expenseSpentText}", "бюджет ${state.expenseBudgetText}")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+            state.chips.forEach { chip -> MiniChip(chip, ExpenseRed) { onChip(chip) } }
+        }
+        SectionHeader("Доходы", "доход ${state.incomeReceivedText}", "бюджет ${state.incomeBudgetText}")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+            state.incomes.forEach { row ->
+                Column(Modifier.clickable { onIncome(row) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).background(Visuals.color(row.colorHex)), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.Icon(Visuals.icon(row.iconKey), contentDescription = null, tint = Color.White)
+                    }
+                    Text(row.name, style = MaterialTheme.typography.labelMedium)
+                    Text(row.amountText, style = MaterialTheme.typography.labelMedium, color = IncomeGreen)
+                }
+            }
+        }
+        if (state.promptIncome) {
+            Text(
+                "Введите ожидаемую сумму дохода",
+                modifier = Modifier.fillMaxWidth().clickable {
+                    val first = state.incomes.firstOrNull() ?: return@clickable
+                    onIncome(first)
+                }.background(MaterialTheme.colorScheme.surfaceVariant).padding(16.dp),
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+            )
+        }
+        SectionHeader("Сбережения", "отложено ${state.savingsFlowText}", "бюджет ${state.savingsBudgetText}")
+        Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
+            state.savings.forEach { row ->
+                Column(Modifier.clickable { onSavings(row) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(48.dp).clip(CircleShape).background(Visuals.color(row.colorHex)), contentAlignment = Alignment.Center) {
+                        androidx.compose.material3.Icon(Visuals.icon(row.iconKey), null, tint = Color.White)
+                    }
+                    Text(row.name, style = MaterialTheme.typography.labelMedium, maxLines = 1)
+                    Text(row.flowText, color = if (row.positive) IncomeGreen else ExpenseRed, fontWeight = FontWeight.SemiBold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun SectionHeader(title: String, left: String, right: String) {
     Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
         Text(title, style = MaterialTheme.typography.titleMedium)
@@ -302,12 +345,12 @@ private fun SectionHeader(title: String, left: String, right: String) {
 }
 
 @Composable
-private fun MiniChip(chip: BudgetChipUi, onClick: () -> Unit) {
+private fun MiniChip(chip: BudgetChipUi, amountColor: Color, onClick: () -> Unit) {
     Column(Modifier.clickable(onClick = onClick).padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Box(Modifier.size(48.dp).clip(CircleShape).background(Visuals.color(chip.colorHex)), contentAlignment = Alignment.Center) {
             androidx.compose.material3.Icon(Visuals.icon(chip.iconKey), contentDescription = null, tint = Color.White)
         }
         Text(chip.name, style = MaterialTheme.typography.labelMedium)
-        Text(chip.spentText, style = MaterialTheme.typography.labelMedium, color = ExpenseRed)
+        Text(chip.spentText, style = MaterialTheme.typography.labelMedium, color = amountColor)
     }
 }

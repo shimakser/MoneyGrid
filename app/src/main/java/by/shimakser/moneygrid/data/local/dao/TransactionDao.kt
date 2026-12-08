@@ -36,6 +36,9 @@ interface TransactionDao {
     @Update
     suspend fun update(transaction: TransactionEntity)
 
+    @Query("UPDATE transactions SET categoryId = :targetId WHERE categoryId = :sourceId")
+    suspend fun moveCategory(sourceId: Long, targetId: Long)
+
     @Delete
     suspend fun delete(transaction: TransactionEntity)
 }
