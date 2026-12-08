@@ -31,13 +31,13 @@ jobs:
           fi
           echo "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > moneygrid.keystore
 
-      - name: Build release APK
+      - name: Build release APK and bundle
         env:
           KEYSTORE_FILE: ${{ github.workspace }}/moneygrid.keystore
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
-        run: bash ./gradlew :app:assembleRelease
+        run: bash ./gradlew :app:assembleRelease :app:bundleRelease
 
       - name: Publish GitHub Release
         env:
@@ -45,8 +45,15 @@ jobs:
         run: |
           tag="v1.0.${{ github.run_number }}"
           apk=$(find app/build/outputs/apk/release -name 'moneygrid-*.apk' -print -quit)
+          aab=$(find app/build/outputs/bundle/release -name '*.aab' -print -quit)
           test -n "$apk"
+          test -n "$aab"
+          named_aab="$(dirname "$aab")/$(basename "$apk" .apk).aab"
+          if [ "$aab" != "$named_aab" ]; then
+            mv "$aab" "$named_aab"
+          fi
           gh release create "$tag" \
             "$apk" \
+            "$named_aab" \
             --title "moneygrid $tag" \
             --notes "Built from ${{ github.sha }}."
