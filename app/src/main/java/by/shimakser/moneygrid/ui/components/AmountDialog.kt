@@ -6,10 +6,13 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import by.shimakser.moneygrid.di.ServiceLocator
+import by.shimakser.moneygrid.ui.common.tr
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.text.input.KeyboardType
@@ -22,6 +25,7 @@ fun AmountDialog(
     onConfirm: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf(initial) }
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -32,14 +36,14 @@ fun AmountDialog(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                label = { Text("Сумма") },
+                label = { Text(tr(english, "Сумма", "Amount")) },
             )
         },
         confirmButton = {
-            TextButton(onClick = { onConfirm(text) }) { Text("Сохранить") }
+            TextButton(onClick = { onConfirm(text) }) { Text(tr(english, "Сохранить", "Save")) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(tr(english, "Отмена", "Cancel")) }
         },
     )
 }
@@ -48,11 +52,13 @@ fun AmountDialog(
 fun NameDialog(
     title: String,
     initial: String,
-    confirmLabel: String = "Сохранить",
+    confirmLabel: String? = null,
     onDismiss: () -> Unit,
     onConfirm: (String) -> Unit,
 ) {
     var text by rememberSaveable { mutableStateOf(initial) }
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
+    val confirm = confirmLabel ?: tr(english, "Сохранить", "Save")
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(title) },
@@ -62,17 +68,17 @@ fun NameDialog(
                 onValueChange = { text = it },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-                label = { Text("Название") },
+                label = { Text(tr(english, "Название", "Name")) },
             )
         },
         confirmButton = {
             TextButton(
                 onClick = { onConfirm(text.trim()) },
                 enabled = text.isNotBlank(),
-            ) { Text(confirmLabel) }
+            ) { Text(confirm) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("Отмена") }
+            TextButton(onClick = onDismiss) { Text(tr(english, "Отмена", "Cancel")) }
         },
     )
 }

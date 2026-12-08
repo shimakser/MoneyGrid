@@ -2,6 +2,7 @@ package by.shimakser.moneygrid.ui.screens.overview
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,7 +17,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -32,6 +33,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -40,19 +42,19 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
+import by.shimakser.moneygrid.data.local.entity.CategoryEntity
+import by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity
+import by.shimakser.moneygrid.data.local.entity.TransactionEntity
 import by.shimakser.moneygrid.data.model.CategoryType
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Ledger
 import by.shimakser.moneygrid.data.model.Period
-import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.data.model.TransactionType
+import by.shimakser.moneygrid.data.settings.AppSettings
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.UiDates
 import by.shimakser.moneygrid.ui.common.Visuals
 import by.shimakser.moneygrid.ui.common.tr
-import by.shimakser.moneygrid.ui.components.ProgressRing
-import by.shimakser.moneygrid.ui.theme.ExpenseRed
-import by.shimakser.moneygrid.ui.theme.GridBlue
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -62,10 +64,14 @@ import kotlinx.coroutines.flow.stateIn
 import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
-import kotlin.math.ceil
+import java.util.Locale
+
+private val ExpensePink = Color(0xFFFF4E8A)
+private val MoreGray = "#9AA0A6"
+private val CardShape = RoundedCornerShape(16.dp)
 
 data class BarPartUi(val hex: String, val amount: Long)
-data class DayBarUi(val day: Int, val parts: List<BarPartUi>, val future: Boolean, val label: String?)
+data class DayBarUi(val parts: List<BarPartUi>, val label: String?)
 data class ShareUi(
     val name: String,
     val hex: String,
@@ -74,159 +80,137 @@ data class ShareUi(
     val percent: Int,
     val more: Boolean = false,
 )
-data class BudgetLineUi(val name: String, val text: String, val fraction: Float, val hex: String)
 
 data class OverviewUiState(
-    val balanceText: String = "р. 0.00",
-    val balancePositive: Boolean = true,
-    val savedPercent: Int = 0,
     val expenseText: String = "р. 0.00",
     val incomeText: String = "р. 0.00",
+    val expenseSelected: Boolean = true,
     val days: List<DayBarUi> = emptyList(),
     val axisTop: String = "",
     val axisMid: String = "",
-    val averageText: String = "р. 0.00",
-    val todayText: String = "р. 0.00",
+    val axisMax: Long = 1L,
+    val dayText: String = "р. 0.00",
     val weekText: String = "р. 0.00",
+    val monthText: String = "р. 0.00",
     val shares: List<ShareUi> = emptyList(),
-    val budgetLines: List<BudgetLineUi> = emptyList(),
-    val showBudget: Boolean = true,
     val english: Boolean = false,
 )
 
 class OverviewViewModel : ViewModel() {
     private val repository = ServiceLocator.repository
     private val month = MutableStateFlow(YearMonth.now())
+    private val mode = MutableStateFlow(TransactionType.EXPENSE)
 
     val uiState: StateFlow<OverviewUiState> = combine(
         repository.observeTransactions(),
         repository.observeCategories(),
         repository.observeRates(),
-        repository.observeBudgets(),
-        combine(month, ServiceLocator.settings.settings) { period, settings -> period to settings },
-    ) { txs, categories, rates, budgets, extra ->
-        val (period, settings) = extra
-        val start = settings.monthStartDay
-        val base = settings.baseCurrency
-        fun show(byn: Long) = CurrencyFormat.format(Rates.fromBase(byn, base, rates), base)
-        val expense = Ledger.total(txs, period, TransactionType.EXPENSE, rates, start)
-        val income = Ledger.total(txs, period, TransactionType.INCOME, rates, start)
-        val balance = income - expense
-        val saved = if (income > 0) ((balance.coerceAtLeast(0) * 100) / income).toInt() else 0
-        val today = LocalDate.now()
-        val range = Period.days(period, start)
-        val byParent = Ledger.totalsByCategory(txs, categories, period, TransactionType.EXPENSE, rates, start)
-        val parents = categories.filter { it.parentId == null && it.type == CategoryType.EXPENSE }
-        val ranked = parents.map { it to (byParent[it.id] ?: 0L) }.filter { it.second > 0 }.sortedByDescending { it.second }
-        val top = ranked.take(3)
-        val restAmount = ranked.drop(3).sumOf { it.second }
-        val shares = top.map { (category, amount) ->
-            ShareUi(
-                category.name,
-                category.colorHex,
-                category.iconKey,
-                show(amount),
-                if (expense > 0) (amount * 100 / expense).toInt() else 0,
-            )
-        } + if (restAmount > 0) {
-            listOf(ShareUi(tr(settings.english, "Ещё…", "More…"), "#607D8B", "more", show(restAmount), if (expense > 0) (restAmount * 100 / expense).toInt() else 0, more = true))
-        } else {
-            emptyList()
-        }
-        val dayParts = HashMap<Int, MutableMap<Long, Long>>()
-        txs.filter { it.type == TransactionType.EXPENSE && it.dateEpochDay in range }.forEach { tx ->
-            val id = tx.categoryId ?: return@forEach
-            val category = categories.firstOrNull { it.id == id }
-            val parentId = category?.parentId ?: id
-            val day = LocalDate.ofEpochDay(tx.dateEpochDay).dayOfMonth
-            val bucket = dayParts.getOrPut(day) { HashMap() }
-            bucket[parentId] = (bucket[parentId] ?: 0L) + Ledger.baseMagnitude(tx, rates)
-        }
-        val monthTag = UiDates.monthShort(period, settings.english)
-        val lastDay = period.lengthOfMonth()
-        val days = (1..lastDay).map { day ->
-            val date = period.atDay(day)
-            val future = date.toEpochDay() > today.toEpochDay()
-            val parts = dayParts[day].orEmpty().mapNotNull { (id, amount) ->
-                val hex = categories.firstOrNull { it.id == id }?.colorHex ?: return@mapNotNull null
-                BarPartUi(hex, amount)
-            }
-            val label = when {
-                day == 1 -> "1 $monthTag"
-                day == lastDay -> "$day $monthTag"
-                day == 5 || day == 12 || day == 19 || day == 26 -> day.toString()
-                else -> null
-            }
-            DayBarUi(day, parts, future, label)
-        }
-        val elapsed = when {
-            today.toEpochDay() < range.first -> 1
-            today.toEpochDay() > range.last -> (range.last - range.first + 1).toInt()
-            else -> (today.toEpochDay() - range.first + 1).toInt()
-        }.coerceAtLeast(1)
-        val anchor = when {
-            today.toEpochDay() in range -> today
-            today.toEpochDay() > range.last -> LocalDate.ofEpochDay(range.last)
-            else -> LocalDate.ofEpochDay(range.first)
-        }
-        val weekStartDow = if (settings.weekStartsOnSunday) DayOfWeek.SUNDAY else DayOfWeek.MONDAY
-        var weekStart = anchor
-        while (weekStart.dayOfWeek != weekStartDow) weekStart = weekStart.minusDays(1)
-        val weekFrom = maxOf(weekStart.toEpochDay(), range.first)
-        val weekTo = minOf(anchor.toEpochDay(), range.last)
-        val week = txs.filter { tx ->
-            tx.type == TransactionType.EXPENSE && tx.dateEpochDay in weekFrom..weekTo
-        }.sumOf { Ledger.baseMagnitude(it, rates) }
-        val todayAmount = txs.filter { it.type == TransactionType.EXPENSE && it.dateEpochDay == today.toEpochDay() && today.toEpochDay() in range }
-            .sumOf { Ledger.baseMagnitude(it, rates) }
-        val maxBar = days.maxOfOrNull { day -> day.parts.sumOf { it.amount } } ?: 0L
-        val axis = niceAxis(maxBar)
-        val monthBudgets = budgets.filter { it.periodYearMonth == null || it.periodYearMonth == Period.key(period) }
-        val budgetLines = monthBudgets.mapNotNull { budget ->
-            val category = categories.firstOrNull { it.id == budget.categoryId } ?: return@mapNotNull null
-            if (category.type != CategoryType.EXPENSE || category.parentId != null) return@mapNotNull null
-            val spent = byParent[category.id] ?: 0L
-            val limit = Rates.toBase(budget.expectedAmountMinor, budget.currency, rates)
-            BudgetLineUi(
-                category.name,
-                "${show(spent)} / ${show(limit)}",
-                if (limit <= 0L) 0f else (spent.toFloat() / limit).coerceIn(0f, 1f),
-                category.colorHex,
-            )
-        }.take(4)
-        OverviewUiState(
-            balanceText = show(balance),
-            balancePositive = balance >= 0,
-            savedPercent = saved,
-            expenseText = show(expense),
-            incomeText = show(income),
-            days = days,
-            axisTop = show(axis),
-            axisMid = show(axis / 2),
-            averageText = show(expense / elapsed),
-            todayText = show(todayAmount),
-            weekText = show(week),
-            shares = shares,
-            budgetLines = budgetLines,
-            showBudget = settings.budgetEnabled,
-            english = settings.english,
-        )
+        combine(month, mode, ServiceLocator.settings.settings) { period, selected, settings ->
+            Triple(period, selected, settings)
+        },
+    ) { txs, categories, rates, extra ->
+        val (period, selected, settings) = extra
+        buildOverview(txs, categories, rates, period, selected, settings)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OverviewUiState())
 
-    fun setMonth(value: YearMonth) { month.value = value }
-
-    private fun niceAxis(maxMinor: Long): Long {
-        val major = maxMinor / 100.0
-        val step = when {
-            major <= 100 -> 50.0
-            major <= 500 -> 250.0
-            major <= 2_000 -> 1_000.0
-            major <= 10_000 -> 2_000.0
-            else -> 5_000.0
-        }
-        val top = ceil((major.coerceAtLeast(1.0)) / step).toInt() * step
-        return (top * 100).toLong()
+    fun setMonth(value: YearMonth) {
+        month.value = value
     }
+
+    fun select(type: TransactionType) {
+        if (type == TransactionType.EXPENSE || type == TransactionType.INCOME) {
+            mode.value = type
+        }
+    }
+}
+
+private fun buildOverview(
+    txs: List<TransactionEntity>,
+    categories: List<CategoryEntity>,
+    rates: List<ExchangeRateEntity>,
+    period: YearMonth,
+    selected: TransactionType,
+    settings: AppSettings,
+): OverviewUiState {
+    val start = settings.monthStartDay
+    val currency = settings.baseCurrency
+    fun show(minor: Long) = CurrencyFormat.format(minor, currency)
+    val expense = Ledger.total(txs, period, TransactionType.EXPENSE, rates, start)
+    val income = Ledger.total(txs, period, TransactionType.INCOME, rates, start)
+    val total = if (selected == TransactionType.INCOME) income else expense
+    val range = Period.days(period, start)
+    val dates = (range.first..range.last).map { LocalDate.ofEpochDay(it) }
+    val dayCount = dates.size.coerceAtLeast(1)
+    val dayAverage = OverviewMath.dayAverageMinor(total, dayCount)
+    val weekAverage = OverviewMath.weekAverageMinor(total, dayCount)
+    val categoryType = if (selected == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
+    val byParent = Ledger.totalsByCategory(txs, categories, period, selected, rates, start)
+    val byId = categories.associateBy { it.id }
+    val ranked = categories
+        .filter { it.parentId == null && it.type == categoryType }
+        .map { it to (byParent[it.id] ?: 0L) }
+        .filter { it.second > 0L }
+        .sortedByDescending { it.second }
+    val limit = OverviewMath.namedCategoryLimit(ranked.size)
+    val shown = if (limit == null) ranked else ranked.take(limit)
+    val rest = if (limit == null) 0L else ranked.drop(limit).sumOf { it.second }
+    val shares = shown.map { (category, amount) ->
+        ShareUi(
+            name = category.name,
+            hex = category.colorHex,
+            iconKey = category.iconKey,
+            amountText = show(amount),
+            percent = OverviewMath.percentOf(amount, total),
+        )
+    } + if (rest > 0L) {
+        listOf(
+            ShareUi(
+                name = tr(settings.english, "Ещё...", "More..."),
+                hex = MoreGray,
+                iconKey = "more",
+                amountText = show(rest),
+                percent = OverviewMath.percentOf(rest, total),
+                more = true,
+            ),
+        )
+    } else {
+        emptyList()
+    }
+    val dayAmounts = HashMap<Long, MutableMap<Long, Long>>()
+    for (tx in txs) {
+        if (tx.type != selected || tx.dateEpochDay !in range) continue
+        val categoryId = tx.categoryId ?: continue
+        val category = byId[categoryId] ?: continue
+        val parentId = category.parentId ?: categoryId
+        val bucket = dayAmounts.getOrPut(tx.dateEpochDay) { HashMap() }
+        bucket[parentId] = (bucket[parentId] ?: 0L) + Ledger.baseMagnitude(tx, rates)
+    }
+    val weekStart = if (settings.weekStartsOnSunday) DayOfWeek.SUNDAY else DayOfWeek.MONDAY
+    val labels = OverviewMath.axisLabels(dates, weekStart) { date ->
+        UiDates.monthShort(YearMonth.from(date), settings.english).lowercase(Locale.US)
+    }
+    val days = dates.mapIndexed { index, date ->
+        val parts = dayAmounts[date.toEpochDay()].orEmpty()
+            .entries
+            .sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenBy { it.key })
+            .map { (id, amount) -> BarPartUi(byId[id]?.colorHex ?: MoreGray, amount) }
+        DayBarUi(parts, labels[index])
+    }
+    val axis = OverviewMath.niceAxis(days.maxOfOrNull { day -> day.parts.sumOf { it.amount } } ?: 0L)
+    return OverviewUiState(
+        expenseText = show(expense),
+        incomeText = show(income),
+        expenseSelected = selected == TransactionType.EXPENSE,
+        days = days,
+        axisTop = OverviewMath.axisTick(axis, currency),
+        axisMid = OverviewMath.axisTick(axis / 2, currency),
+        axisMax = axis,
+        dayText = show(dayAverage),
+        weekText = show(weekAverage),
+        monthText = show(total),
+        shares = shares,
+        english = settings.english,
+    )
 }
 
 @Composable
@@ -238,88 +222,108 @@ fun OverviewScreen(
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(month) { viewModel.setMonth(month) }
     val english = state.english
+    val accent = if (state.expenseSelected) ExpensePink else IncomeGreen
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(tr(english, "Баланс", "Balance"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Text(
-                    state.balanceText,
-                    color = if (state.balancePositive) IncomeGreen else ExpenseRed,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
-            Box(contentAlignment = Alignment.Center) {
-                ProgressRing(state.savedPercent / 100f, Modifier.size(56.dp), IncomeGreen)
-                Text("${state.savedPercent}", fontWeight = FontWeight.SemiBold)
-            }
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            ModeCard(
+                title = tr(english, "Расходы", "Expenses"),
+                amount = state.expenseText,
+                color = ExpensePink,
+                selected = state.expenseSelected,
+                onClick = { viewModel.select(TransactionType.EXPENSE) },
+                modifier = Modifier.weight(1f),
+            )
+            ModeCard(
+                title = tr(english, "Доходы", "Income"),
+                amount = state.incomeText,
+                color = IncomeGreen,
+                selected = !state.expenseSelected,
+                onClick = { viewModel.select(TransactionType.INCOME) },
+                modifier = Modifier.weight(1f),
+            )
         }
+        DailyBars(state, Modifier.fillMaxWidth().padding(top = 12.dp).height(188.dp))
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SummaryCard(tr(english, "Расходы", "Expenses"), state.expenseText, ExpenseRed, Modifier.weight(1f))
-            SummaryCard(tr(english, "Доходы", "Income"), state.incomeText, IncomeGreen, Modifier.weight(1f))
-        }
-        DailyBars(state, Modifier.fillMaxWidth().padding(top = 16.dp).height(180.dp))
-        Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            StatChip(tr(english, "День (сред.)", "Day (avg)"), state.averageText, Color(0xFFE85A8C), Modifier.weight(1f))
-            StatChip(tr(english, "Сегодня", "Today"), state.todayText, ExpenseRed, Modifier.weight(1f))
-            StatChip(tr(english, "Неделя", "Week"), state.weekText, Color(0xFFE85A8C), Modifier.weight(1f))
+            StatChip(tr(english, "День (сред.)", "Day (avg.)"), state.dayText, accent, Modifier.weight(1f))
+            StatChip(tr(english, "Неделя (сред.)", "Week (avg.)"), state.weekText, accent, Modifier.weight(1f))
+            StatChip(tr(english, "Месяц", "Month"), state.monthText, accent, Modifier.weight(1f))
         }
         state.shares.forEach { share ->
             ShareRow(share)
         }
-        if (state.showBudget) {
-            Text(
-                tr(english, "Бюджет", "Budget"),
-                color = GridBlue,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
-            )
-            if (state.budgetLines.isEmpty()) {
-                Text(
-                    tr(english, "Лимиты на этот месяц не заданы", "No limits for this month"),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-            state.budgetLines.forEach { line ->
-                Column(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                    Row {
-                        Text(line.name, modifier = Modifier.weight(1f))
-                        Text(line.text, style = MaterialTheme.typography.bodySmall)
-                    }
-                    Box(
-                        Modifier.fillMaxWidth().padding(top = 4.dp).height(8.dp).clip(RoundedCornerShape(4.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
-                    ) {
-                        Box(Modifier.fillMaxWidth(line.fraction).height(8.dp).background(Visuals.color(line.hex)))
-                    }
-                }
-            }
-        }
     }
+}
+
+@Composable
+private fun ModeCard(
+    title: String,
+    amount: String,
+    color: Color,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier,
+) {
+    Column(
+        modifier
+            .clip(CardShape)
+            .background(if (selected) color else muted(color))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 14.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Text(title, color = Color.White.copy(alpha = 0.92f), style = MaterialTheme.typography.bodyMedium)
+        Text(
+            amount,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.titleMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(top = 2.dp),
+        )
+    }
+}
+
+private fun muted(color: Color): Color {
+    val base = Color(0xFF121416)
+    return Color(
+        red = base.red * 0.58f + color.red * 0.42f,
+        green = base.green * 0.58f + color.green * 0.42f,
+        blue = base.blue * 0.58f + color.blue * 0.42f,
+    )
 }
 
 @Composable
 private fun ShareRow(share: ShareUi) {
     Row(Modifier.fillMaxWidth().padding(top = 14.dp), verticalAlignment = Alignment.CenterVertically) {
         Box(
-            Modifier.size(36.dp).clip(CircleShape).background(Visuals.color(share.hex)),
+            Modifier.size(40.dp).clip(CircleShape).background(Visuals.color(share.hex)),
             contentAlignment = Alignment.Center,
         ) {
             if (share.more) {
-                Icon(Icons.Filled.ExpandMore, contentDescription = null, tint = Color.White)
+                Icon(Icons.Filled.KeyboardArrowDown, contentDescription = null, tint = Color.White)
             } else {
-                Icon(Visuals.icon(share.iconKey), contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                Icon(Visuals.icon(share.iconKey), contentDescription = null, tint = Color.White, modifier = Modifier.size(20.dp))
             }
         }
-        Column(Modifier.padding(start = 10.dp).weight(1f)) {
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(share.name, modifier = Modifier.weight(1f))
+                Text(share.name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(share.amountText, fontWeight = FontWeight.Medium)
             }
             Box(
-                Modifier.fillMaxWidth().padding(top = 6.dp).height(16.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                Modifier
+                    .fillMaxWidth()
+                    .padding(top = 6.dp)
+                    .height(14.dp)
+                    .clip(RoundedCornerShape(7.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant),
             ) {
                 Box(
-                    Modifier.fillMaxWidth(share.percent / 100f).height(16.dp).background(Visuals.color(share.hex)),
+                    Modifier
+                        .fillMaxWidth(share.percent.coerceIn(0, 100) / 100f)
+                        .height(14.dp)
+                        .background(Visuals.color(share.hex)),
                 )
                 Text(
                     "${share.percent}%",
@@ -333,24 +337,26 @@ private fun ShareRow(share: ShareUi) {
 }
 
 @Composable
-private fun SummaryCard(title: String, amount: String, color: Color, modifier: Modifier) {
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(color).padding(horizontal = 14.dp, vertical = 12.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Text(title, color = Color.White.copy(alpha = 0.9f))
-        Text(amount, color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.padding(top = 2.dp))
-    }
-}
-
-@Composable
 private fun StatChip(title: String, amount: String, amountColor: Color, modifier: Modifier) {
     Column(
-        modifier.clip(RoundedCornerShape(16.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 8.dp, vertical = 10.dp),
+        modifier.clip(CardShape).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 6.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(title, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Text(amount, color = amountColor, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium)
+        Text(
+            title,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            amount,
+            color = amountColor,
+            fontWeight = FontWeight.SemiBold,
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
     }
 }
 
@@ -361,41 +367,65 @@ private fun DailyBars(state: OverviewUiState, modifier: Modifier) {
     Canvas(modifier) {
         val days = state.days
         if (days.isEmpty()) return@Canvas
+        val labelStyle = TextStyle(color = labelColor, fontSize = 10.sp)
+        val topMeasured = measurer.measure(state.axisTop, labelStyle)
+        val midMeasured = measurer.measure(state.axisMid, labelStyle)
         val labelHeight = 22.dp.toPx()
-        val gutter = 64.dp.toPx()
+        val gutter = topMeasured.size.width.coerceAtLeast(midMeasured.size.width).toFloat() + 8.dp.toPx()
         val chartHeight = size.height - labelHeight
-        val chartWidth = size.width - gutter
-        val max = days.maxOf { day -> day.parts.sumOf { it.amount } }.coerceAtLeast(1L)
+        val chartWidth = (size.width - gutter).coerceAtLeast(1f)
+        val scale = state.axisMax.coerceAtLeast(1L).toFloat()
         val gap = 2.dp.toPx()
         val barWidth = ((chartWidth - gap * (days.size - 1)) / days.size).coerceAtLeast(1f)
         val grid = labelColor.copy(alpha = 0.35f)
-        drawLine(grid, Offset(0f, 0f), Offset(chartWidth, 0f), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
-        drawLine(grid, Offset(0f, chartHeight / 2), Offset(chartWidth, chartHeight / 2), pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f)))
+        val dash = PathEffect.dashPathEffect(floatArrayOf(8f, 8f))
+        val spans = mutableListOf<LabelSpan>()
         days.forEachIndexed { index, day ->
+            val label = day.label ?: return@forEachIndexed
+            val width = measurer.measure(label, labelStyle).size.width.toFloat()
             val x = index * (barWidth + gap)
-            if (day.future || day.parts.isEmpty()) {
-                var y = 4f
-                while (y < chartHeight) {
-                    drawLine(grid, Offset(x, y + barWidth), Offset(x + barWidth, y), strokeWidth = 1f)
-                    y += 6f
-                }
-            } else {
-                var top = chartHeight
-                day.parts.forEach { part ->
-                    val height = chartHeight * part.amount / max.toFloat()
-                    top -= height
-                    drawRect(Visuals.color(part.hex), Offset(x, top), Size(barWidth, height))
-                }
+            val maxLeft = (chartWidth - width).coerceAtLeast(0f)
+            val raw = when (index) {
+                0 -> x
+                days.lastIndex -> x + barWidth - width
+                else -> x + barWidth / 2f - width / 2f
             }
+            val left = raw.coerceIn(0f, maxLeft)
+            spans += LabelSpan(index, left, left + width)
+        }
+        val visible = OverviewMath.visibleLabelIndices(spans).toSet()
+        val leftByIndex = spans.associate { it.index to it.left }
+        drawLine(grid, Offset(0f, 0f), Offset(chartWidth, 0f), pathEffect = dash)
+        drawLine(grid, Offset(0f, chartHeight / 2f), Offset(chartWidth, chartHeight / 2f), pathEffect = dash)
+        days.forEachIndexed { index, day ->
+            if (index !in visible) return@forEachIndexed
+            val center = index * (barWidth + gap) + barWidth / 2f
+            drawLine(grid, Offset(center, 0f), Offset(center, chartHeight), pathEffect = dash)
+        }
+        days.forEachIndexed { index, day ->
+            if (day.parts.isEmpty()) return@forEachIndexed
+            val x = index * (barWidth + gap)
+            var top = chartHeight
+            day.parts.forEach { part ->
+                val height = chartHeight * part.amount / scale
+                top -= height
+                drawRect(Visuals.color(part.hex), Offset(x, top), Size(barWidth, height))
+            }
+        }
+        days.forEachIndexed { index, day ->
+            if (index !in visible) return@forEachIndexed
             val label = day.label ?: return@forEachIndexed
             drawText(
                 measurer,
                 label,
-                topLeft = Offset(x, chartHeight + 4.dp.toPx()),
-                style = TextStyle(color = labelColor, fontSize = 9.sp),
+                topLeft = Offset(leftByIndex[index] ?: 0f, chartHeight + 4.dp.toPx()),
+                style = labelStyle,
             )
         }
-        drawText(measurer, state.axisTop, topLeft = Offset(chartWidth + 6.dp.toPx(), 0f), style = TextStyle(color = labelColor, fontSize = 10.sp))
-        drawText(measurer, state.axisMid, topLeft = Offset(chartWidth + 6.dp.toPx(), chartHeight / 2), style = TextStyle(color = labelColor, fontSize = 10.sp))
+        drawText(topMeasured, topLeft = Offset(chartWidth + 6.dp.toPx(), 0f))
+        drawText(
+            midMeasured,
+            topLeft = Offset(chartWidth + 6.dp.toPx(), chartHeight / 2f - midMeasured.size.height / 2f),
+        )
     }
 }

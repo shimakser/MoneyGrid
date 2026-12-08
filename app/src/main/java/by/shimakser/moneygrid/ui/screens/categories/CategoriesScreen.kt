@@ -1,9 +1,14 @@
 package by.shimakser.moneygrid.ui.screens.categories
 
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.drag
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,7 +23,9 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.ArrowDownward
+import androidx.compose.material.icons.filled.ArrowUpward
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -33,11 +40,20 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -61,7 +77,9 @@ import by.shimakser.moneygrid.ui.components.DonutChart
 import by.shimakser.moneygrid.ui.components.NameDialog
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
+import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
@@ -112,7 +130,9 @@ class CategoriesViewModel : ViewModel() {
         val income = Ledger.total(txs, period, TransactionType.INCOME, rates, start)
         val type = if (selected == CategoryType.EXPENSE) TransactionType.EXPENSE else TransactionType.INCOME
         val totals = Ledger.totalsByCategory(txs, categories, period, type, rates, start)
-        val parents = categories.filter { it.parentId == null && it.type == selected && !it.archived }
+        val parents = categories
+            .filter { it.parentId == null && it.type == selected && !it.archived }
+            .sortedWith(compareBy({ it.sortOrder }, { it.id }))
         val counts = parents.associate { parent ->
             parent.id to Ledger.countFor(txs, categories, period, parent.id, start)
         }
@@ -141,8 +161,13 @@ class CategoriesViewModel : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CategoriesUiState())
 
     fun setMonth(value: YearMonth) { month.value = value }
+    fun setMode(value: CategoryType) { mode.value = value }
     fun toggleMode() {
         mode.value = if (mode.value == CategoryType.EXPENSE) CategoryType.INCOME else CategoryType.EXPENSE
+    }
+
+    fun reorder(ids: List<Long>) {
+        viewModelScope.launch { repository.reorderCategories(ids) }
     }
 
     fun addCategory(name: String) {
@@ -225,20 +250,38 @@ class CategoriesViewModel : ViewModel() {
 @Composable
 fun CategoriesScreen(
     month: YearMonth,
+    editing: Boolean,
+    onExitEdit: () -> Unit,
     onAddTransaction: (Long, TransactionType) -> Unit,
     onShowOperations: (Long) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: CategoriesViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     var selectedId by remember { mutableStateOf<Long?>(null) }
     var editorId by remember { mutableStateOf<Long?>(null) }
     var budgetId by remember { mutableStateOf<Long?>(null) }
     var creating by remember { mutableStateOf(false) }
+    var arranged by remember { mutableStateOf<List<SliceUi>?>(null) }
+    var draggingId by remember { mutableStateOf<Long?>(null) }
+    var dragOffset by remember { mutableStateOf(Offset.Zero) }
+    var cellWidth by remember { mutableStateOf(1f) }
+    var cellHeight by remember { mutableStateOf(1f) }
     LaunchedEffect(month) { viewModel.setMonth(month) }
+    LaunchedEffect(state.mode, state.slices) {
+        if (draggingId == null) arranged = null
+    }
+    BackHandler(editing && editorId == null && budgetId == null && selectedId == null) { onExitEdit() }
+    BackHandler(editorId != null) { editorId = null }
     val entryType = if (state.mode == CategoryType.EXPENSE) TransactionType.EXPENSE else TransactionType.INCOME
+    val shown = arranged?.takeIf { editing && sameIds(it, state.slices) } ?: state.slices
+    val shownState = rememberUpdatedState(shown)
 
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+        if (editing) {
+            EditModeTabs(state.mode, english, viewModel::setMode)
+        }
         Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.Center) {
             DonutChart(
                 slices = state.slices.filter { it.totalMinor > 0 }.map { Visuals.color(it.colorHex) to it.totalMinor.toFloat() },
@@ -246,7 +289,10 @@ fun CategoriesScreen(
             )
             Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.clickable { viewModel.toggleMode() }) {
                 val primaryIsExpense = state.mode == CategoryType.EXPENSE
-                Text(if (primaryIsExpense) "Расходы" else "Доходы", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    if (primaryIsExpense) tr(english, "Расходы", "Expenses") else tr(english, "Доходы", "Income"),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 Text(
                     if (primaryIsExpense) state.expenseText else state.incomeText,
                     color = if (primaryIsExpense) ExpenseRed else IncomeGreen,
@@ -260,28 +306,74 @@ fun CategoriesScreen(
                 )
             }
         }
-        state.slices.chunked(4).forEach { row ->
+        (shown + listOf(null)).chunked(4).forEach { row ->
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp)) {
                 row.forEach { slice ->
-                    CategoryCell(
-                        slice,
-                        state.mode,
-                        Modifier.weight(1f),
-                        onClick = { onAddTransaction(slice.id, entryType) },
-                        onLongClick = { selectedId = slice.id },
-                    )
+                    if (slice == null) {
+                        CategoryAddCell(Modifier.weight(1f), english) { creating = true }
+                    } else {
+                        val dragging = draggingId == slice.id
+                        CategoryCell(
+                            slice,
+                            state.mode,
+                            Modifier
+                                .weight(1f)
+                                .onSizeChanged {
+                                    cellWidth = it.width.toFloat().coerceAtLeast(1f)
+                                    cellHeight = it.height.toFloat().coerceAtLeast(1f)
+                                }
+                                .zIndex(if (dragging) 1f else 0f)
+                                .graphicsLayer {
+                                    translationX = if (dragging) dragOffset.x else 0f
+                                    translationY = if (dragging) dragOffset.y else 0f
+                                }
+                                .then(
+                                    rememberEditGestures(
+                                        enabled = editing,
+                                        onTap = { editorId = slice.id },
+                                        onDragStart = {
+                                            draggingId = slice.id
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDrag = { dragOffset = it },
+                                        onDragEnd = { total ->
+                                            val slicesNow = shownState.value
+                                            val from = slicesNow.indexOfFirst { it.id == slice.id }
+                                            if (from >= 0) {
+                                                val dx = (total.x / cellWidth).roundToInt()
+                                                val dy = (total.y / cellHeight).roundToInt()
+                                                val column = (from % 4 + dx).coerceIn(0, 3)
+                                                val rowIndex = (from / 4 + dy).coerceAtLeast(0)
+                                                val to = (rowIndex * 4 + column).coerceIn(0, slicesNow.lastIndex)
+                                                if (to != from) {
+                                                    val next = slicesNow.toMutableList()
+                                                    next.add(to, next.removeAt(from))
+                                                    arranged = next
+                                                    viewModel.reorder(next.map { it.id })
+                                                }
+                                            }
+                                            draggingId = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                        onDragCancel = {
+                                            draggingId = null
+                                            dragOffset = Offset.Zero
+                                        },
+                                    ),
+                                ),
+                            onClick = { onAddTransaction(slice.id, entryType) },
+                            onLongClick = { selectedId = slice.id },
+                            handleClicks = !editing,
+                        )
+                    }
                 }
                 repeat(4 - row.size) { Box(Modifier.weight(1f)) }
             }
         }
-        Row(Modifier.fillMaxWidth().padding(8.dp)) {
-            CategoryAddCell(Modifier.weight(1f)) { creating = true }
-            repeat(3) { Box(Modifier.weight(1f)) }
-        }
         val archived = state.categories.filter { it.parentId == null && it.type == state.mode && it.archived }
         if (archived.isNotEmpty()) {
             Text(
-                tr(ServiceLocator.settings.settings.collectAsState().value.english, "Архив", "Archive"),
+                tr(english, "Архив", "Archive"),
                 modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.SemiBold,
@@ -346,7 +438,7 @@ fun CategoriesScreen(
         )
     }
     if (creating) {
-        NameDialog("Новая категория", "", "Создать", { creating = false }) {
+        NameDialog(tr(english, "Новая категория", "New category"), "", tr(english, "Создать", "Create"), { creating = false }) {
             viewModel.addCategory(it)
             creating = false
         }
@@ -361,9 +453,15 @@ private fun CategoryCell(
     modifier: Modifier,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    handleClicks: Boolean,
 ) {
+    val clicks = if (handleClicks) {
+        Modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+    } else {
+        Modifier
+    }
     Column(
-        modifier.combinedClickable(onClick = onClick, onLongClick = onLongClick).padding(4.dp),
+        modifier.then(clicks).padding(4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(slice.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
@@ -389,16 +487,115 @@ private fun CategoryCell(
 }
 
 @Composable
-private fun CategoryAddCell(modifier: Modifier, onClick: () -> Unit) {
+private fun CategoryAddCell(modifier: Modifier, english: Boolean, onClick: () -> Unit) {
     Column(modifier.clickable(onClick = onClick).padding(4.dp), horizontalAlignment = Alignment.CenterHorizontally) {
         Text(" ", style = MaterialTheme.typography.labelMedium)
+        val outline = MaterialTheme.colorScheme.onSurfaceVariant
         Box(
-            Modifier.padding(vertical = 4.dp).size(48.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+            Modifier
+                .padding(vertical = 4.dp)
+                .size(48.dp)
+                .drawBehind {
+                    drawCircle(
+                        color = outline,
+                        style = Stroke(
+                            width = 1.5.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f)),
+                        ),
+                    )
+                },
             contentAlignment = Alignment.Center,
         ) {
-            Icon(Icons.Filled.Add, contentDescription = "Новая категория")
+            Icon(Icons.Filled.Add, contentDescription = tr(english, "Новая категория", "New category"), tint = outline)
         }
     }
+}
+
+@Composable
+private fun EditModeTabs(mode: CategoryType, english: Boolean, onSelect: (CategoryType) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.Center) {
+        EditModeTab(
+            Icons.Filled.ArrowDownward,
+            tr(english, "Расходы", "Expenses"),
+            mode == CategoryType.EXPENSE,
+        ) { onSelect(CategoryType.EXPENSE) }
+        EditModeTab(
+            Icons.Filled.ArrowUpward,
+            tr(english, "Доходы", "Income"),
+            mode == CategoryType.INCOME,
+        ) { onSelect(CategoryType.INCOME) }
+    }
+}
+
+@Composable
+private fun EditModeTab(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+    Column(
+        Modifier.clickable(onClick = onClick).padding(horizontal = 18.dp, vertical = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                Modifier.size(28.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+            }
+            Text(label, modifier = Modifier.padding(start = 8.dp), color = tint, fontWeight = FontWeight.SemiBold)
+        }
+        Box(
+            Modifier.padding(top = 6.dp).size(width = 88.dp, height = 2.dp)
+                .background(if (selected) MaterialTheme.colorScheme.primary else Color.Transparent),
+        )
+    }
+}
+
+@Composable
+private fun rememberEditGestures(
+    enabled: Boolean,
+    onTap: () -> Unit,
+    onDragStart: () -> Unit,
+    onDrag: (Offset) -> Unit,
+    onDragEnd: (Offset) -> Unit,
+    onDragCancel: () -> Unit,
+): Modifier {
+    val tap = rememberUpdatedState(onTap)
+    val start = rememberUpdatedState(onDragStart)
+    val move = rememberUpdatedState(onDrag)
+    val end = rememberUpdatedState(onDragEnd)
+    val cancel = rememberUpdatedState(onDragCancel)
+    if (!enabled) return Modifier
+    return Modifier.pointerInput(Unit) {
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false)
+            val up = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
+                waitForUpOrCancellation()
+            }
+            if (up != null) {
+                tap.value()
+            } else {
+                start.value()
+                var total = Offset.Zero
+                val completed = drag(down.id) { change ->
+                    total += change.position - change.previousPosition
+                    change.consume()
+                    move.value(total)
+                }
+                if (completed) end.value(total) else cancel.value()
+            }
+        }
+    }
+}
+
+private fun sameIds(arranged: List<SliceUi>, slices: List<SliceUi>): Boolean {
+    if (arranged.size != slices.size) return false
+    val ids = slices.map { it.id }.toSet()
+    return arranged.all { it.id in ids }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -465,7 +662,7 @@ private fun CategoryDetailSheet(
                 }
             }
             Row(Modifier.fillMaxWidth().padding(top = 16.dp, bottom = 12.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                SheetAction(Icons.Filled.Home, tr(english, "Изменить", "Edit"), Color(0xFFE0A106), onEdit)
+                SheetAction(Icons.Outlined.Edit, tr(english, "Изменить", "Edit"), Color(0xFFE0A106), onEdit)
                 SheetAction(Icons.Filled.Speed, tr(english, "Бюджет", "Budget"), MaterialTheme.colorScheme.onSurfaceVariant, onBudget)
                 SheetAction(Icons.AutoMirrored.Filled.ReceiptLong, tr(english, "Операции", "Transactions"), IncomeGreen, onOperations)
             }

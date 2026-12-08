@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.heightIn
@@ -20,6 +21,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Backspace
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Notifications
+import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.WbSunny
 import androidx.compose.material.icons.outlined.CalendarMonth
 import androidx.compose.material3.DatePicker
 import androidx.compose.material3.DatePickerDialog
@@ -42,6 +49,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -59,6 +67,8 @@ import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -71,21 +81,31 @@ fun QuickEntrySheet(
         factory = EntryViewModel.factory(request),
     )
     val state by viewModel.uiState.collectAsState()
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     var showDate by remember { mutableStateOf(false) }
+    var showDayPicker by remember { mutableStateOf(false) }
+    var editingAmount by remember { mutableStateOf(false) }
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val existingEntry = state.editingId != null && state.type != TransactionType.TRANSFER
+    val review = existingEntry && !editingAmount
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = {
+            if (existingEntry && AmountExpression.evaluate(state.expression) != null) {
+                viewModel.save(onDone = onDismiss)
+            } else {
+                onDismiss()
+            }
+        },
         sheetState = sheetState,
         containerColor = MaterialTheme.colorScheme.background,
     ) {
         if (!state.ready) {
             Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                Text("Загрузка…")
+                Text(tr(english, "Загрузка…", "Loading…"))
             }
             return@ModalBottomSheet
         }
-        val english = ServiceLocator.settings.settings.collectAsState().value.english
         val confirmColor = confirmColor(state)
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             SelectorRow(state, viewModel)
@@ -94,14 +114,18 @@ fun QuickEntrySheet(
                 DualAmount(state, english, viewModel)
             } else {
                 Text(
-                    text = typeLabel(state.type),
+                    text = typeLabel(state.type, english),
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Text(
                     text = amountLabel(state),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(enabled = review || showDate) {
+                            if (showDate) showDate = false else editingAmount = true
+                        },
                     textAlign = TextAlign.Center,
                     fontSize = 36.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -116,7 +140,7 @@ fun QuickEntrySheet(
                 OutlinedTextField(
                     value = state.secondaryText,
                     onValueChange = viewModel::setSecondary,
-                    label = { Text("Сумма зачисления, ${toCurrency(state)}") },
+                    label = { Text(tr(english, "Сумма зачисления, ${toCurrency(state)}", "Amount received, ${toCurrency(state)}")) },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
                 )
@@ -124,64 +148,214 @@ fun QuickEntrySheet(
             OutlinedTextField(
                 value = state.note,
                 onValueChange = viewModel::setNote,
-                placeholder = { Text("Заметки…") },
+                placeholder = { Text(tr(english, "Заметки…", "Notes…")) },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
             )
             if (state.error != null) {
                 Text(state.error!!, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 4.dp))
             }
-            Keypad(
-                currency = keypadCurrency(state),
-                onDigit = viewModel::onDigit,
-                onDot = viewModel::onDot,
-                onOperator = viewModel::onOperator,
-                onBackspace = viewModel::onBackspace,
-                onDate = { showDate = true },
-                onConfirm = { viewModel.save(onDone = onDismiss) },
-                confirmColor = confirmColor,
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            Text(
-                text = UiDates.entryDate(state.date, LocalDate.now(), english),
-                modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
-                textAlign = TextAlign.Center,
-                color = confirmColor,
-            )
-            if (state.editingId != null) {
-                TextButton(onClick = { viewModel.delete(onDone = onDismiss) }, modifier = Modifier.fillMaxWidth()) {
-                    Text("Удалить операцию", color = MaterialTheme.colorScheme.error)
+            if (showDate) {
+                DatePanel(
+                    date = state.date,
+                    english = english,
+                    onYesterday = { viewModel.setDate(LocalDate.now().minusDays(1)) },
+                    onToday = { viewModel.setDate(LocalDate.now()) },
+                    onSelectDay = { showDayPicker = true },
+                )
+            } else {
+                if (!review) {
+                    Keypad(
+                        currency = keypadCurrency(state),
+                        onDigit = viewModel::onDigit,
+                        onDot = viewModel::onDot,
+                        onOperator = viewModel::onOperator,
+                        onBackspace = viewModel::onBackspace,
+                        onDate = { showDate = true },
+                        onConfirm = { viewModel.save(onDone = onDismiss) },
+                        confirmColor = confirmColor,
+                        modifier = Modifier.padding(top = 8.dp),
+                    )
+                }
+                Text(
+                    text = UiDates.entryDate(state.date, LocalDate.now(), english),
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                    textAlign = TextAlign.Center,
+                    color = confirmColor,
+                )
+                if (review) {
+                    EditActions(
+                        english = english,
+                        onDelete = { viewModel.delete(onDone = onDismiss) },
+                        onDate = { showDate = true },
+                        onDuplicate = { viewModel.duplicate(onDone = onDismiss) },
+                    )
+                } else if (state.editingId != null) {
+                    TextButton(onClick = { viewModel.delete(onDone = onDismiss) }, modifier = Modifier.fillMaxWidth()) {
+                        Text(tr(english, "Удалить операцию", "Delete operation"), color = MaterialTheme.colorScheme.error)
+                    }
                 }
             }
         }
     }
 
-    if (showDate) {
+    if (showDayPicker) {
         val dateState = rememberDatePickerState(initialSelectedDateMillis = state.date.toEpochDay() * 86_400_000L)
         DatePickerDialog(
-            onDismissRequest = { showDate = false },
+            onDismissRequest = { showDayPicker = false },
             confirmButton = {
                 TextButton(onClick = {
                     dateState.selectedDateMillis?.let { millis ->
                         viewModel.setDate(LocalDate.ofEpochDay(millis / 86_400_000L))
                     }
-                    showDate = false
-                }) { Text("Ок") }
+                    showDayPicker = false
+                }) { Text("OK") }
             },
-            dismissButton = { TextButton(onClick = { showDate = false }) { Text("Отмена") } },
+            dismissButton = { TextButton(onClick = { showDayPicker = false }) { Text(tr(english, "Отмена", "Cancel")) } },
         ) { DatePicker(state = dateState) }
     }
+}
+
+@Composable
+private fun EditActions(
+    english: Boolean,
+    onDelete: () -> Unit,
+    onDate: () -> Unit,
+    onDuplicate: () -> Unit,
+) {
+    Row(
+        Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        horizontalArrangement = Arrangement.SpaceEvenly,
+    ) {
+        SheetAction(Icons.Filled.Delete, ExpenseRed, tr(english, "Удалить", "Delete"), onDelete)
+        SheetAction(Icons.Outlined.CalendarMonth, MaterialTheme.colorScheme.onSurface, tr(english, "Дата", "Date"), onDate)
+        SheetAction(Icons.Filled.ContentCopy, Color(0xFFB388FF), tr(english, "Дублировать", "Duplicate"), onDuplicate)
+    }
+}
+
+@Composable
+private fun SheetAction(icon: ImageVector, tint: Color, label: String, onClick: () -> Unit) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = Modifier.clickable(onClick = onClick).padding(8.dp),
+    ) {
+        Box(
+            Modifier.size(56.dp).clip(CircleShape).background(tint.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = label, tint = tint)
+        }
+        Text(label, modifier = Modifier.padding(top = 6.dp), style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun DatePanel(
+    date: LocalDate,
+    english: Boolean,
+    onYesterday: () -> Unit,
+    onToday: () -> Unit,
+    onSelectDay: () -> Unit,
+) {
+    val today = LocalDate.now()
+    val yesterday = today.minusDays(1)
+    Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 16.dp)) {
+        Text(
+            tr(english, "Дата", "Date"),
+            modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+            textAlign = TextAlign.Center,
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        Column(
+            Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .clickable(onClick = onSelectDay)
+                .padding(vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Icon(Icons.Outlined.CalendarMonth, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(tr(english, "Выбрать день", "Select day"), modifier = Modifier.padding(top = 6.dp))
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DayChoice(
+                Icons.Filled.DarkMode,
+                tr(english, "Вчера", "Yesterday"),
+                choiceDate(yesterday, english),
+                date == yesterday,
+                Modifier.weight(1f),
+                onYesterday,
+            )
+            DayChoice(
+                Icons.Filled.WbSunny,
+                tr(english, "Сегодня", "Today"),
+                choiceDate(today, english),
+                date == today,
+                Modifier.weight(1f),
+                onToday,
+            )
+        }
+        Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            DayChoice(
+                Icons.Filled.Sync,
+                tr(english, "Повтор", "Recurrence"),
+                tr(english, "Нет", "None"),
+                false,
+                Modifier.weight(1f),
+                {},
+            )
+            DayChoice(
+                Icons.Filled.Notifications,
+                tr(english, "Напоминание", "Reminder"),
+                tr(english, "Нет", "None"),
+                false,
+                Modifier.weight(1f),
+                {},
+            )
+        }
+    }
+}
+
+@Composable
+private fun DayChoice(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    selected: Boolean,
+    modifier: Modifier,
+    onClick: () -> Unit,
+) {
+    Column(
+        modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) Color(0xFF3E4A6B) else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(vertical = 16.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurface)
+        Text(title, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 8.dp))
+        Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+    }
+}
+
+private fun choiceDate(date: LocalDate, english: Boolean): String {
+    val pattern = if (english) "MMMM d" else "d MMMM"
+    val locale = if (english) Locale.ENGLISH else Locale("ru")
+    return date.format(DateTimeFormatter.ofPattern(pattern, locale))
 }
 
 private enum class PickTarget { ACCOUNT, TO_ACCOUNT, CATEGORY }
 
 @Composable
 private fun TypeSwitch(selected: TransactionType, onSelect: (TransactionType) -> Unit) {
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
-            TransactionType.EXPENSE to "Расход",
-            TransactionType.INCOME to "Доход",
-            TransactionType.TRANSFER to "Перевод",
+            TransactionType.EXPENSE to tr(english, "Расход", "Expense"),
+            TransactionType.INCOME to tr(english, "Доход", "Income"),
+            TransactionType.TRANSFER to tr(english, "Перевод", "Transfer"),
         ).forEach { (type, label) ->
             val active = selected == type
             Box(
@@ -307,8 +481,12 @@ private fun SubcategoryRow(state: EntryUiState, onSelect: (Long?) -> Unit) {
     val children = state.categories.filter { it.parentId == state.categoryId && (!it.archived || it.id == state.subcategoryId) }
     if (state.type == TransactionType.TRANSFER || children.isEmpty()) return
     Row(
-        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(top = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .wrapContentWidth(Alignment.Start, unbounded = true)
+            .padding(top = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
     ) {
         children.forEach { child ->
             val selected = state.subcategoryId == child.id
@@ -423,9 +601,9 @@ private fun KeyIcon(modifier: Modifier, backspace: Boolean, onClick: () -> Unit)
         contentAlignment = Alignment.Center,
     ) {
         if (backspace) {
-            Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Стереть")
+            Icon(Icons.AutoMirrored.Filled.Backspace, contentDescription = "Backspace")
         } else {
-            Icon(Icons.Outlined.CalendarMonth, contentDescription = "Дата")
+            Icon(Icons.Outlined.CalendarMonth, contentDescription = "Date")
         }
     }
 }
@@ -439,9 +617,10 @@ private fun PickerDialog(
     onAccount: (Long) -> Unit,
     onCategory: (Long) -> Unit,
 ) {
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (target == PickTarget.CATEGORY) "Категория" else "Счёт") },
+        title = { Text(if (target == PickTarget.CATEGORY) tr(english, "Категория", "Category") else tr(english, "Счёт", "Account")) },
         text = {
             Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
                 if (target == PickTarget.CATEGORY) {
@@ -451,7 +630,7 @@ private fun PickerDialog(
                 }
             }
         },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Закрыть") } },
+        confirmButton = { TextButton(onClick = onDismiss) { Text(tr(english, "Закрыть", "Close")) } },
     )
 }
 
@@ -534,10 +713,10 @@ private fun keypadCurrency(state: EntryUiState): String {
     return if (categoryCurrenciesDiffer(state) && !state.focusSecondary) category else account
 }
 
-private fun typeLabel(type: TransactionType): String = when (type) {
-    TransactionType.EXPENSE -> "Расход"
-    TransactionType.INCOME -> "Доход"
-    TransactionType.TRANSFER -> "Перевод"
+private fun typeLabel(type: TransactionType, english: Boolean): String = when (type) {
+    TransactionType.EXPENSE -> tr(english, "Расход", "Expense")
+    TransactionType.INCOME -> tr(english, "Доход", "Income")
+    TransactionType.TRANSFER -> tr(english, "Перевод", "Transfer")
 }
 
 private fun amountLabel(state: EntryUiState): String {

@@ -75,7 +75,7 @@ class SettingsStore(context: Context) {
     }
 
     private fun read(): AppSettings = AppSettings(
-        language = enum(prefs.getString(KEY_LANGUAGE, null), AppLanguage.RU),
+        language = enum(prefs.getString(KEY_LANGUAGE, null), AppLanguage.EN),
         theme = enum(prefs.getString(KEY_THEME, null), AppTheme.DARK),
         startScreen = prefs.getString(KEY_START, null) ?: "accounts",
         budgetEnabled = prefs.getBoolean(KEY_BUDGET, true),

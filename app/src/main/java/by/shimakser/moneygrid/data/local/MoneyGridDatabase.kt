@@ -33,7 +33,7 @@ import by.shimakser.moneygrid.data.local.entity.TransactionEntity
         GoalAccountEntity::class,
         MonthRateEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(Converters::class)

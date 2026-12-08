@@ -39,6 +39,7 @@ import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Period
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
+import by.shimakser.moneygrid.ui.common.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -50,6 +51,10 @@ import java.time.YearMonth
 private val MONTH_NAMES = listOf(
     "январь", "февраль", "март", "апрель", "май", "июнь",
     "июль", "август", "сентябрь", "октябрь", "ноябрь", "декабрь",
+)
+private val MONTH_NAMES_EN = listOf(
+    "january", "february", "march", "april", "may", "june",
+    "july", "august", "september", "october", "november", "december",
 )
 
 data class MatrixRowUi(
@@ -66,6 +71,7 @@ data class FlowRowUi(
     val income: String,
     val expense: String,
     val left: String,
+    val summary: Boolean = false,
 )
 
 data class HistoryRowUi(
@@ -113,7 +119,7 @@ class AnalysisViewModel : ViewModel() {
         month,
         ServiceLocator.settings.settings,
     ) { slice, links, period, settings ->
-        buildAnalysis(slice, links, period, settings.monthStartDay)
+        buildAnalysis(slice, links, period, settings.monthStartDay, settings.english)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalysisUiState())
 
     fun setMonth(value: YearMonth) {
@@ -149,6 +155,7 @@ private fun buildAnalysis(
     links: List<by.shimakser.moneygrid.data.local.entity.GoalAccountEntity>,
     period: YearMonth,
     monthStart: Int,
+    english: Boolean,
 ): AnalysisUiState {
     val parents = slice.categories
         .filter { it.parentId == null && it.type == CategoryType.EXPENSE }
@@ -174,7 +181,7 @@ private fun buildAnalysis(
     val incomeActive = buckets.map { it.incomeByn != 0L }
     val expenseRows = buckets.map { bucket ->
         MatrixRowUi(
-            label = monthLabel(bucket.month),
+            label = monthLabel(bucket.month, english),
             periodKey = Period.key(bucket.month),
             rate = rateText(bucket.rate),
             usd = moneyOrDash(AnalysisMath.usdMinor(bucket.expenseByn, bucket.rate), "USD"),
@@ -189,7 +196,7 @@ private fun buildAnalysis(
         categories = parents.map { it.name },
         expenseRows = expenseRows,
         expenseSum = MatrixRowUi(
-            label = "сумма",
+            label = tr(english, "сумма", "sum"),
             periodKey = null,
             rate = "",
             usd = moneyOrDash(sumKnown(usdExpenses), "USD"),
@@ -197,7 +204,7 @@ private fun buildAnalysis(
             cells = parents.map { category -> Money.format(buckets.sumOf { it.expenseByCategory[category.id] ?: 0L }) },
         ),
         expenseAvg = MatrixRowUi(
-            label = "среднее",
+            label = tr(english, "среднее", "average"),
             periodKey = null,
             rate = "",
             usd = moneyOrDash(
@@ -217,20 +224,20 @@ private fun buildAnalysis(
             val income = usdIncomes[index]
             val expense = usdExpenses[index]
             FlowRowUi(
-                label = monthLabel(bucket.month),
+                label = monthLabel(bucket.month, english),
                 income = moneyOrDash(income, "USD"),
                 expense = moneyOrDash(expense, "USD"),
                 left = if (income == null || expense == null) "—" else CurrencyFormat.format(income - expense, "USD"),
             )
         },
-        flowSum = flowSum(usdIncomes, usdExpenses),
+        flowSum = flowSum(usdIncomes, usdExpenses, english),
         averageIncome = incomeLines.map { category ->
             val values = buckets.map { AnalysisMath.usdMinor(it.incomeByCategory[category.id] ?: 0L, it.rate) }
             val active = incomeActive.zip(values) { hasIncome, usd -> hasIncome && usd != null }
             category.name to moneyOrDash(AnalysisMath.average(values.map { it ?: 0L }, active), "USD")
         },
         averageLeft = averageLeft(usdIncomes, usdExpenses, incomeActive, expenseActive),
-        histories = histories(slice, links, months, monthStart),
+        histories = histories(slice, links, months, monthStart, english),
     )
 }
 
@@ -247,11 +254,11 @@ private fun sumKnown(values: List<Long?>): Long? {
     return known.sum()
 }
 
-private fun flowSum(incomes: List<Long?>, expenses: List<Long?>): FlowRowUi {
+private fun flowSum(incomes: List<Long?>, expenses: List<Long?>, english: Boolean): FlowRowUi {
     val income = sumKnown(incomes)
     val expense = sumKnown(expenses)
     val left = if (income == null || expense == null) null else income - expense
-    return FlowRowUi("сумма", moneyOrDash(income, "USD"), moneyOrDash(expense, "USD"), moneyOrDash(left, "USD"))
+    return FlowRowUi(tr(english, "сумма", "sum"), moneyOrDash(income, "USD"), moneyOrDash(expense, "USD"), moneyOrDash(left, "USD"), summary = true)
 }
 
 private fun averageLeft(
@@ -273,6 +280,7 @@ private fun histories(
     links: List<by.shimakser.moneygrid.data.local.entity.GoalAccountEntity>,
     months: List<YearMonth>,
     monthStart: Int,
+    english: Boolean,
 ): List<HistoryBlockUi> {
     val today = YearMonth.now()
     val todayDay = LocalDate.now().toEpochDay()
@@ -291,7 +299,7 @@ private fun histories(
                         else -> Ledger.balanceThrough(item.account.initialBalanceMinor, accountId, slice.txs, range.last)
                     }
                     HistoryRowUi(
-                        label = monthLabel(month),
+                        label = monthLabel(month, english),
                         before = if (month.isAfter(today)) "—" else CurrencyFormat.format(before, item.account.currency),
                         after = if (after == null) "—" else CurrencyFormat.format(after, item.account.currency),
                         plus = if (after == null) "0" else CurrencyFormat.format(after - before, item.account.currency),
@@ -303,8 +311,10 @@ private fun histories(
     }.flatten()
 }
 
-private fun monthLabel(month: YearMonth): String =
-    "${MONTH_NAMES[month.monthValue - 1]} ${month.year % 100}"
+private fun monthLabel(month: YearMonth, english: Boolean): String {
+    val name = if (english) MONTH_NAMES_EN[month.monthValue - 1] else MONTH_NAMES[month.monthValue - 1]
+    return "$name ${month.year % 100}"
+}
 
 private fun rateText(rate: Double?): String {
     if (rate == null) return "—"
@@ -323,24 +333,30 @@ fun AnalysisScreen(
     viewModel: AnalysisViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     var rateKey by remember { mutableStateOf<Int?>(null) }
     LaunchedEffect(month) { viewModel.setMonth(month) }
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        SectionTitle("Расходы ${state.year}")
+        SectionTitle(tr(english, "Расходы ${state.year}", "Expenses ${state.year}"))
         Text(
-            "Курс — сколько BYN за 1 USD. Нажмите, чтобы изменить.",
+            tr(english, "Курс — сколько BYN за 1 USD. Нажмите, чтобы изменить.", "Rate is BYN per 1 USD. Tap to change."),
             modifier = Modifier.padding(horizontal = 16.dp),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodySmall,
         )
         Matrix(
-            headers = listOf("Месяц", "Курс $", "Расход $", "Расход BYN") + state.categories,
+            headers = listOf(
+                tr(english, "Месяц", "Month"),
+                tr(english, "Курс $", "Rate $"),
+                tr(english, "Расход $", "Expense $"),
+                tr(english, "Расход BYN", "Expense BYN"),
+            ) + state.categories,
             rows = state.expenseRows + state.expenseSum + state.expenseAvg,
             onRate = { rateKey = it },
         )
-        SectionTitle("Доходы, расходы, остаток")
-        FlowTable(state.flowRows + state.flowSum)
-        SectionTitle("Средний доход, $")
+        SectionTitle(tr(english, "Доходы, расходы, остаток", "Income, expenses, remainder"))
+        FlowTable(state.flowRows + state.flowSum, english)
+        SectionTitle(tr(english, "Средний доход, $", "Average income, $"))
         state.averageIncome.forEach { (name, amount) ->
             Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
                 Text(name, modifier = Modifier.weight(1f))
@@ -348,20 +364,20 @@ fun AnalysisScreen(
             }
         }
         Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text("Средний остаток", modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+            Text(tr(english, "Средний остаток", "Average remainder"), modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
             Text(state.averageLeft, fontWeight = FontWeight.SemiBold)
         }
-        SectionTitle("История")
+        SectionTitle(tr(english, "История", "History"))
         if (state.histories.isEmpty()) {
             Text(
-                "Появится, когда у цели будет хотя бы один счёт.",
+                tr(english, "Появится, когда у цели будет хотя бы один счёт.", "Shows up once a goal has an account."),
                 modifier = Modifier.padding(horizontal = 16.dp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
         state.histories.forEach { block ->
             Text(block.title, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.Medium)
-            HistoryTable(block.rows)
+            HistoryTable(block.rows, english)
         }
     }
     val key = rateKey
@@ -404,17 +420,17 @@ private fun Matrix(headers: List<String>, rows: List<MatrixRowUi>, onRate: (Int)
 }
 
 @Composable
-private fun FlowTable(rows: List<FlowRowUi>) {
+private fun FlowTable(rows: List<FlowRowUi>, english: Boolean) {
     Column(Modifier.padding(horizontal = 16.dp)) {
         Row {
-            Cell("Месяц", header = true, wide = false)
-            Cell("Доходы $", header = true, wide = false)
-            Cell("Расходы $", header = true, wide = false)
-            Cell("Остаток $", header = true, wide = false)
+            Cell(tr(english, "Месяц", "Month"), header = true, wide = false)
+            Cell(tr(english, "Доходы $", "Income $"), header = true, wide = false)
+            Cell(tr(english, "Расходы $", "Expenses $"), header = true, wide = false)
+            Cell(tr(english, "Остаток $", "Remainder $"), header = true, wide = false)
         }
         rows.forEach { row ->
             Row {
-                Cell(row.label, header = row.label == "сумма", wide = false)
+                Cell(row.label, header = row.summary, wide = false)
                 Cell(row.income, wide = false)
                 Cell(row.expense, wide = false)
                 Cell(row.left, wide = false)
@@ -424,13 +440,13 @@ private fun FlowTable(rows: List<FlowRowUi>) {
 }
 
 @Composable
-private fun HistoryTable(rows: List<HistoryRowUi>) {
+private fun HistoryTable(rows: List<HistoryRowUi>, english: Boolean) {
     Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
         Column {
             Row {
-                Cell("Месяц", header = true)
-                Cell("Было", header = true)
-                Cell("Стало", header = true)
+                Cell(tr(english, "Месяц", "Month"), header = true)
+                Cell(tr(english, "Было", "Before"), header = true)
+                Cell(tr(english, "Стало", "After"), header = true)
                 Cell("plus", header = true)
             }
             rows.forEach { row ->
@@ -462,18 +478,19 @@ private fun Cell(text: String, header: Boolean = false, wide: Boolean = true, on
 @Composable
 private fun RateDialog(initial: String, onDismiss: () -> Unit, onSave: (String) -> Unit) {
     var text by remember { mutableStateOf(initial) }
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Курс доллара, BYN") },
+        title = { Text(tr(english, "Курс доллара, BYN", "Dollar rate, BYN")) },
         text = {
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
                 singleLine = true,
-                label = { Text("BYN за 1 USD") },
+                label = { Text(tr(english, "BYN за 1 USD", "BYN per 1 USD")) },
             )
         },
-        confirmButton = { TextButton(onClick = { onSave(text) }) { Text("Сохранить") } },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("Отмена") } },
+        confirmButton = { TextButton(onClick = { onSave(text) }) { Text(tr(english, "Сохранить", "Save")) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text(tr(english, "Отмена", "Cancel")) } },
     )
 }

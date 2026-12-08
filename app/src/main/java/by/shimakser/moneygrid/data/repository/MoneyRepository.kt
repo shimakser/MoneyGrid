@@ -103,6 +103,15 @@ class MoneyRepository(private val db: MoneyGridDatabase) {
 
     suspend fun addCategory(category: CategoryEntity): Long = categoryDao.insert(category)
     suspend fun updateCategory(category: CategoryEntity) = categoryDao.update(category)
+
+    suspend fun reorderCategories(ids: List<Long>) {
+        db.withTransaction {
+            ids.forEachIndexed { index, id ->
+                val category = categoryDao.find(id) ?: return@forEachIndexed
+                if (category.sortOrder != index) categoryDao.update(category.copy(sortOrder = index))
+            }
+        }
+    }
     suspend fun deleteCategory(category: CategoryEntity) = categoryDao.delete(category)
 
     suspend fun mergeCategory(sourceId: Long, targetId: Long) {

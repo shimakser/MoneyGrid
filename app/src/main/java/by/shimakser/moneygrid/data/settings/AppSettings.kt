@@ -7,7 +7,7 @@ enum class AppLanguage { RU, EN }
 enum class AppTheme { DARK, LIGHT, SYSTEM }
 
 data class AppSettings(
-    val language: AppLanguage = AppLanguage.RU,
+    val language: AppLanguage = AppLanguage.EN,
     val theme: AppTheme = AppTheme.DARK,
     val startScreen: String = "accounts",
     val budgetEnabled: Boolean = true,

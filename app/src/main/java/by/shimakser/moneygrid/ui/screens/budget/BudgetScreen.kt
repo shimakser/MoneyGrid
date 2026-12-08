@@ -43,6 +43,7 @@ import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.Visuals
+import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.components.AmountDialog
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
@@ -127,7 +128,7 @@ class BudgetViewModel : ViewModel() {
             listOf(
                 BudgetChipUi(
                     id = null,
-                    name = "Ещё",
+                    name = tr(settings.english, "Ещё", "More"),
                     spentText = show(rest.sumOf { it.second }),
                     colorHex = "#607D8B",
                     iconKey = "tag",
@@ -215,17 +216,18 @@ fun BudgetScreen(
     viewModel: BudgetViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     var page by rememberSaveable { mutableStateOf(BudgetPage.PLAN) }
     var target by remember { mutableStateOf<BudgetTarget?>(null) }
     var showOthers by remember { mutableStateOf(false) }
     LaunchedEffect(month) { viewModel.setMonth(month) }
 
     Column(modifier.fillMaxSize()) {
-        BudgetPages(page) { page = it }
+        BudgetPages(page, english) { page = it }
         if (page == BudgetPage.ANALYSIS) {
             AnalysisScreen(month = month, modifier = Modifier.weight(1f))
         } else {
-            BudgetPlan(state, Modifier.weight(1f), onChip = { chip ->
+            BudgetPlan(state, english, Modifier.weight(1f), onChip = { chip ->
                 if (chip.isOther) showOthers = true else if (chip.id != null) {
                     target = BudgetTarget("category", chip.id, Money.BASE_CURRENCY, chip.name)
                 }
@@ -239,7 +241,7 @@ fun BudgetScreen(
 
     if (target != null) {
         val current = target!!
-        AmountDialog("Бюджет: ${current.title}", "", { target = null }) { text ->
+        AmountDialog(tr(english, "Бюджет: ${current.title}", "Budget: ${current.title}"), "", { target = null }) { text ->
             if (current.kind == "account") viewModel.setAccountBudget(current.id, text, current.currency)
             else viewModel.setCategoryBudget(current.id, text)
             target = null
@@ -248,23 +250,23 @@ fun BudgetScreen(
     if (showOthers) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { showOthers = false },
-            title = { Text("Остальные категории") },
-            text = { Text("Их суммы собраны в «Ещё». Лимит задаётся на карточке категории.") },
+            title = { Text(tr(english, "Остальные категории", "Other categories")) },
+            text = { Text(tr(english, "Их суммы собраны в «Ещё». Лимит задаётся на карточке категории.", "Their amounts are grouped under More. Set the limit on the category card.")) },
             confirmButton = {
-                androidx.compose.material3.TextButton(onClick = { showOthers = false }) { Text("Ок") }
+                androidx.compose.material3.TextButton(onClick = { showOthers = false }) { Text("OK") }
             },
         )
     }
 }
 
 @Composable
-private fun BudgetPages(page: BudgetPage, onSelect: (BudgetPage) -> Unit) {
+private fun BudgetPages(page: BudgetPage, english: Boolean, onSelect: (BudgetPage) -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(horizontal = 24.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        BudgetTab("Бюджет", page == BudgetPage.PLAN) { onSelect(BudgetPage.PLAN) }
-        BudgetTab("Анализ", page == BudgetPage.ANALYSIS) { onSelect(BudgetPage.ANALYSIS) }
+        BudgetTab(tr(english, "Бюджет", "Budget"), page == BudgetPage.PLAN) { onSelect(BudgetPage.PLAN) }
+        BudgetTab(tr(english, "Анализ", "Analysis"), page == BudgetPage.ANALYSIS) { onSelect(BudgetPage.ANALYSIS) }
     }
 }
 
@@ -286,17 +288,26 @@ private fun BudgetTab(title: String, selected: Boolean, onClick: () -> Unit) {
 @Composable
 private fun BudgetPlan(
     state: BudgetUiState,
+    english: Boolean,
     modifier: Modifier,
     onChip: (BudgetChipUi) -> Unit,
     onIncome: (IncomeRowUi) -> Unit,
     onSavings: (SavingsRowUi) -> Unit,
 ) {
     Column(modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        SectionHeader("Расходы", "расход ${state.expenseSpentText}", "бюджет ${state.expenseBudgetText}")
+        SectionHeader(
+            tr(english, "Расходы", "Expenses"),
+            tr(english, "расход ${state.expenseSpentText}", "spent ${state.expenseSpentText}"),
+            tr(english, "бюджет ${state.expenseBudgetText}", "budget ${state.expenseBudgetText}"),
+        )
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             state.chips.forEach { chip -> MiniChip(chip, ExpenseRed) { onChip(chip) } }
         }
-        SectionHeader("Доходы", "доход ${state.incomeReceivedText}", "бюджет ${state.incomeBudgetText}")
+        SectionHeader(
+            tr(english, "Доходы", "Income"),
+            tr(english, "доход ${state.incomeReceivedText}", "income ${state.incomeReceivedText}"),
+            tr(english, "бюджет ${state.incomeBudgetText}", "budget ${state.incomeBudgetText}"),
+        )
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             state.incomes.forEach { row ->
                 Column(Modifier.clickable { onIncome(row) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -310,7 +321,7 @@ private fun BudgetPlan(
         }
         if (state.promptIncome) {
             Text(
-                "Введите ожидаемую сумму дохода",
+                tr(english, "Введите ожидаемую сумму дохода", "Enter the expected income"),
                 modifier = Modifier.fillMaxWidth().clickable {
                     val first = state.incomes.firstOrNull() ?: return@clickable
                     onIncome(first)
@@ -318,7 +329,11 @@ private fun BudgetPlan(
                 textAlign = androidx.compose.ui.text.style.TextAlign.Center,
             )
         }
-        SectionHeader("Сбережения", "отложено ${state.savingsFlowText}", "бюджет ${state.savingsBudgetText}")
+        SectionHeader(
+            tr(english, "Сбережения", "Savings"),
+            tr(english, "отложено ${state.savingsFlowText}", "saved ${state.savingsFlowText}"),
+            tr(english, "бюджет ${state.savingsBudgetText}", "budget ${state.savingsBudgetText}"),
+        )
         Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
             state.savings.forEach { row ->
                 Column(Modifier.clickable { onSavings(row) }.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {

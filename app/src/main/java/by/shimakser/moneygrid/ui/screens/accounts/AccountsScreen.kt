@@ -14,10 +14,16 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.PieChart
+import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -41,6 +47,7 @@ import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.Visuals
+import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import kotlinx.coroutines.flow.SharingStarted
@@ -50,7 +57,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
-private enum class AccountsPage { LIST, FINANCES }
+private enum class AccountsPage { LIST, DEBTS, FINANCES }
 
 data class AccountDraft(
     val id: Long?,
@@ -62,6 +69,15 @@ data class AccountDraft(
     val colorHex: String,
     val archived: Boolean,
     val sortOrder: Int,
+    val note: String = "",
+    val includeInTotal: Boolean = true,
+    val creditLimitText: String = "",
+    val owedText: String = "",
+    val debtText: String = "",
+    val goalText: String = "",
+    val countAsExpense: Boolean = false,
+    /** Debt direction. True stores a negative balance ("I owe"). */
+    val iOwe: Boolean = false,
 )
 
 data class AccountRowUi(
@@ -88,8 +104,16 @@ data class FinanceLineUi(
     val debtsText: String,
 )
 
+data class DebtGroupUi(
+    val title: String,
+    val totalText: String,
+    val owe: Boolean,
+    val rows: List<AccountRowUi>,
+)
+
 data class AccountsUiState(
     val groups: List<AccountGroupUi> = emptyList(),
+    val debtGroups: List<DebtGroupUi> = emptyList(),
     val financeLines: List<FinanceLineUi> = emptyList(),
     val netText: String = "р. 0.00",
     val accounts: List<AccountWithBalance> = emptyList(),
@@ -101,9 +125,11 @@ class AccountsViewModel : ViewModel() {
     val uiState: StateFlow<AccountsUiState> = combine(
         repository.observeAccountsWithBalance(),
         repository.observeRates(),
-    ) { accounts, rates ->
+        ServiceLocator.settings.settings,
+    ) { accounts, rates, settings ->
         AccountsUiState(
-            groups = buildGroups(accounts, rates),
+            groups = buildGroups(accounts, rates, settings.english),
+            debtGroups = buildDebts(accounts, rates, settings.english),
             financeLines = buildFinance(accounts, rates).first,
             netText = buildFinance(accounts, rates).second,
             accounts = accounts,
@@ -111,8 +137,13 @@ class AccountsViewModel : ViewModel() {
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AccountsUiState())
 
     fun save(draft: AccountDraft) {
-        val entered = by.shimakser.moneygrid.data.model.Money.toMinorOrNull(draft.initialBalanceText) ?: 0L
-        val stored = if (draft.type == AccountType.DEBT) -abs(entered) else entered
+        val balance = by.shimakser.moneygrid.data.model.Money.toMinorOrNull(draft.initialBalanceText) ?: 0L
+        val stored = if (draft.type == AccountType.DEBT) {
+            val magnitude = abs(balance)
+            if (draft.iOwe) -magnitude else magnitude
+        } else {
+            balance
+        }
         val entity = AccountEntity(
             id = draft.id ?: 0L,
             name = draft.name.trim(),
@@ -123,6 +154,12 @@ class AccountsViewModel : ViewModel() {
             colorHex = draft.colorHex,
             archived = draft.archived,
             sortOrder = draft.sortOrder,
+            note = draft.note.trim(),
+            includeInTotal = draft.includeInTotal,
+            creditLimitMinor = by.shimakser.moneygrid.data.model.Money.toMinorOrNull(draft.creditLimitText) ?: 0L,
+            owedMinor = 0L,
+            goalMinor = by.shimakser.moneygrid.data.model.Money.toMinorOrNull(draft.goalText) ?: 0L,
+            countAsExpense = draft.countAsExpense,
         )
         viewModelScope.launch {
             if (draft.id == null) repository.addAccount(entity) else repository.updateAccount(entity)
@@ -134,14 +171,18 @@ class AccountsViewModel : ViewModel() {
         viewModelScope.launch { repository.deleteAccount(account) }
     }
 
-    private fun buildGroups(accounts: List<AccountWithBalance>, rates: List<by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity>): List<AccountGroupUi> {
+    private fun buildGroups(
+        accounts: List<AccountWithBalance>,
+        rates: List<by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity>,
+        english: Boolean,
+    ): List<AccountGroupUi> {
         val active = accounts.filter { !it.account.archived }
         val archived = accounts.filter { it.account.archived }
         val groups = mutableListOf<AccountGroupUi>()
-        groups += group("Счета", active.filter { it.account.type != AccountType.SAVINGS }, rates, collapsible = false)
-        groups += group("Сбережения", active.filter { it.account.type == AccountType.SAVINGS }, rates, collapsible = false)
+        groups += group(tr(english, "Счета", "Accounts"), active.filter { it.account.type == AccountType.REGULAR }, rates, collapsible = false)
+        groups += group(tr(english, "Сбережения", "Savings"), active.filter { it.account.type == AccountType.SAVINGS }, rates, collapsible = false)
         if (archived.isNotEmpty()) {
-            groups += group("Архив", archived, rates, collapsible = true)
+            groups += group(tr(english, "Архив", "Archive"), archived, rates, collapsible = true)
         }
         return groups
     }
@@ -170,6 +211,30 @@ class AccountsViewModel : ViewModel() {
                 )
             },
         )
+    }
+
+    private fun buildDebts(
+        accounts: List<AccountWithBalance>,
+        rates: List<by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity>,
+        english: Boolean,
+    ): List<DebtGroupUi> {
+        val debts = accounts.filter { !it.account.archived && it.account.type == AccountType.DEBT }
+        val owe = debts.filter { it.balanceMinor < 0 }
+        val owed = debts.filter { it.balanceMinor >= 0 }
+        return listOfNotNull(
+            if (owe.isNotEmpty()) debtGroup(tr(english, "Я должен", "I owe"), owe, rates, owe = true) else null,
+            if (owed.isNotEmpty()) debtGroup(tr(english, "Мне должны", "I am owed"), owed, rates, owe = false) else null,
+        )
+    }
+
+    private fun debtGroup(
+        title: String,
+        items: List<AccountWithBalance>,
+        rates: List<by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity>,
+        owe: Boolean,
+    ): DebtGroupUi {
+        val made = group(title, items, rates, collapsible = false)
+        return DebtGroupUi(title = made.title, totalText = made.totalText, owe = owe, rows = made.rows)
     }
 
     private fun buildFinance(
@@ -222,23 +287,28 @@ fun AccountsScreen(
     viewModel: AccountsViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
+    val english = ServiceLocator.settings.settings.collectAsState().value.english
     var page by rememberSaveable { mutableStateOf(AccountsPage.LIST) }
     var archiveOpen by rememberSaveable { mutableStateOf(false) }
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDelete by rememberSaveable { mutableStateOf<Long?>(null) }
 
+    val hasDebts = state.accounts.any { !it.account.archived && it.account.type == AccountType.DEBT }
     LaunchedEffect(createToken) {
         if (createToken > 0) {
             editor = "pick"
             editingId = null
         }
     }
+    LaunchedEffect(hasDebts) {
+        if (!hasDebts && page == AccountsPage.DEBTS) page = AccountsPage.LIST
+    }
 
     Column(modifier.fillMaxSize()) {
-        PageSwitch(page = page, onSelect = { page = it })
-        if (page == AccountsPage.LIST) {
-            LazyColumn(Modifier.fillMaxSize()) {
+        PageSwitch(page = page, showDebts = hasDebts, english = english, onSelect = { page = it })
+        when (page) {
+            AccountsPage.LIST -> LazyColumn(Modifier.fillMaxSize()) {
                 state.groups.forEach { group ->
                     item(key = "h-${group.title}") {
                         GroupHeader(
@@ -259,8 +329,27 @@ fun AccountsScreen(
                     }
                 }
             }
-        } else {
-            FinancesTable(lines = state.financeLines, netText = state.netText)
+            AccountsPage.DEBTS -> LazyColumn(Modifier.fillMaxSize()) {
+                state.debtGroups.forEach { group ->
+                    item(key = "d-${group.title}") {
+                        GroupHeader(
+                            title = group.title,
+                            total = group.totalText,
+                            collapsible = false,
+                            expanded = true,
+                            onToggle = {},
+                            totalColor = if (group.owe) ExpenseRed else IncomeGreen,
+                        )
+                    }
+                    items(group.rows, key = { it.id }) { row ->
+                        AccountRow(row) {
+                            editingId = row.id
+                            editor = "form"
+                        }
+                    }
+                }
+            }
+            AccountsPage.FINANCES -> FinancesTable(lines = state.financeLines, netText = state.netText, english = english)
         }
     }
 
@@ -278,6 +367,11 @@ fun AccountsScreen(
             onSave = { draft ->
                 viewModel.save(draft)
                 editor = null
+                if (draft.type == AccountType.DEBT && !draft.archived) {
+                    page = AccountsPage.DEBTS
+                } else if (page == AccountsPage.DEBTS) {
+                    page = AccountsPage.LIST
+                }
             },
             onDelete = { id ->
                 pendingDelete = id
@@ -288,17 +382,17 @@ fun AccountsScreen(
     if (pendingDelete != null) {
         androidx.compose.material3.AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("Удалить счёт?") },
-            text = { Text("Операции этого счёта тоже будут удалены.") },
+            title = { Text(tr(english, "Удалить счёт?", "Delete account?")) },
+            text = { Text(tr(english, "Операции этого счёта тоже будут удалены.", "Operations on this account will be deleted too.")) },
             confirmButton = {
                 androidx.compose.material3.TextButton(onClick = {
                     viewModel.delete(pendingDelete!!)
                     pendingDelete = null
                     editor = null
-                }) { Text("Удалить") }
+                }) { Text(tr(english, "Удалить", "Delete")) }
             },
             dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { pendingDelete = null }) { Text("Отмена") }
+                androidx.compose.material3.TextButton(onClick = { pendingDelete = null }) { Text(tr(english, "Отмена", "Cancel")) }
             },
         )
     }
@@ -310,14 +404,16 @@ private fun blankDraft(type: AccountType, sortOrder: Int) = AccountDraft(
     type = type,
     currency = Money.BASE_CURRENCY,
     initialBalanceText = "",
-    iconKey = if (type == AccountType.SAVINGS) "safe" else "card",
-    colorHex = when (type) {
-        AccountType.REGULAR -> "#FFCA28"
-        AccountType.DEBT -> "#EF5350"
-        AccountType.SAVINGS -> "#33691E"
+    iconKey = when (type) {
+        AccountType.SAVINGS -> "safe"
+        AccountType.DEBT -> "bank"
+        AccountType.REGULAR -> "card"
     },
+    colorHex = "#5C6BC0",
     archived = false,
     sortOrder = sortOrder,
+    includeInTotal = type == AccountType.REGULAR,
+    countAsExpense = type == AccountType.DEBT,
 )
 
 private fun AccountEntity.toDraft() = AccountDraft(
@@ -326,41 +422,57 @@ private fun AccountEntity.toDraft() = AccountDraft(
     type = type,
     currency = currency,
     initialBalanceText = CurrencyFormat.plain(if (type == AccountType.DEBT) abs(initialBalanceMinor) else initialBalanceMinor),
+    iOwe = type == AccountType.DEBT && initialBalanceMinor < 0,
     iconKey = iconKey,
     colorHex = colorHex,
     archived = archived,
     sortOrder = sortOrder,
+    note = note,
+    includeInTotal = includeInTotal,
+    creditLimitText = CurrencyFormat.plain(creditLimitMinor),
+    owedText = CurrencyFormat.plain(owedMinor),
+    debtText = CurrencyFormat.plain((owedMinor - initialBalanceMinor).coerceAtLeast(0)),
+    goalText = CurrencyFormat.plain(goalMinor),
+    countAsExpense = countAsExpense,
 )
 
 @Composable
-private fun PageSwitch(page: AccountsPage, onSelect: (AccountsPage) -> Unit) {
+private fun PageSwitch(page: AccountsPage, showDebts: Boolean, english: Boolean, onSelect: (AccountsPage) -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 24.dp, vertical = 8.dp),
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         horizontalArrangement = Arrangement.SpaceEvenly,
     ) {
-        PageTab("Счета", page == AccountsPage.LIST) { onSelect(AccountsPage.LIST) }
-        PageTab("Мои финансы", page == AccountsPage.FINANCES) { onSelect(AccountsPage.FINANCES) }
+        PageTab(Icons.Filled.AccountBalanceWallet, tr(english, "Счета", "Accounts"), page == AccountsPage.LIST) { onSelect(AccountsPage.LIST) }
+        if (showDebts) {
+            PageTab(Icons.Filled.SwapVert, tr(english, "Долги", "Debts"), page == AccountsPage.DEBTS) { onSelect(AccountsPage.DEBTS) }
+        }
+        PageTab(Icons.Filled.PieChart, tr(english, "Мои финансы", "My finances"), page == AccountsPage.FINANCES) { onSelect(AccountsPage.FINANCES) }
     }
 }
 
 @Composable
-private fun PageTab(title: String, selected: Boolean, onClick: () -> Unit) {
+private fun PageTab(icon: ImageVector, title: String, selected: Boolean, onClick: () -> Unit) {
+    val color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant
     Column(
         modifier = Modifier.clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Text(
-            text = title,
-            color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.onSurfaceVariant,
-            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-        )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, contentDescription = null, tint = color, modifier = Modifier.size(18.dp))
+            Text(
+                text = title,
+                modifier = Modifier.padding(start = 6.dp),
+                color = color,
+                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            )
+        }
         Box(
             Modifier
                 .padding(top = 6.dp)
                 .size(width = 72.dp, height = 2.dp)
-                .background(if (selected) MaterialTheme.colorScheme.secondary else androidx.compose.ui.graphics.Color.Transparent),
+                .background(if (selected) MaterialTheme.colorScheme.secondary else Color.Transparent),
         )
     }
 }
@@ -372,6 +484,7 @@ private fun GroupHeader(
     collapsible: Boolean,
     expanded: Boolean,
     onToggle: () -> Unit,
+    totalColor: Color = IncomeGreen,
 ) {
     Row(
         modifier = Modifier
@@ -381,7 +494,7 @@ private fun GroupHeader(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
-        Text(total, color = IncomeGreen, fontWeight = FontWeight.SemiBold)
+        Text(total, color = totalColor, fontWeight = FontWeight.SemiBold)
         if (collapsible) {
             androidx.compose.material3.Icon(
                 imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
@@ -426,16 +539,16 @@ private fun AccountRow(row: AccountRowUi, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FinancesTable(lines: List<FinanceLineUi>, netText: String) {
+private fun FinancesTable(lines: List<FinanceLineUi>, netText: String, english: Boolean) {
     Column(Modifier.padding(16.dp)) {
-        Text("Мои финансы", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
+        Text(tr(english, "Мои финансы", "My finances"), style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(bottom = 12.dp))
         Column(
             Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         ) {
-            FinanceRow(" ", "АКТИВЫ", "ДОЛГИ", header = true)
+            FinanceRow(" ", tr(english, "АКТИВЫ", "ASSETS"), tr(english, "ДОЛГИ", "DEBTS"), header = true)
             lines.forEach { line ->
                 FinanceRow(line.label, line.assetsText, line.debtsText, header = false)
             }

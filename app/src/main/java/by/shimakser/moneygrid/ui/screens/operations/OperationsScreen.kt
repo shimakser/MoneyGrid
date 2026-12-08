@@ -39,7 +39,6 @@ import by.shimakser.moneygrid.data.local.entity.AccountEntity
 import by.shimakser.moneygrid.data.local.entity.CategoryEntity
 import by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity
 import by.shimakser.moneygrid.data.local.entity.TransactionEntity
-import by.shimakser.moneygrid.data.model.AccountType
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Ledger
 import by.shimakser.moneygrid.data.model.Period
@@ -222,7 +221,7 @@ class OperationsViewModel : ViewModel() {
         currency: String,
         beforeEpoch: Long,
     ): Long = accounts
-        .filter { !it.archived && it.type == AccountType.REGULAR }
+        .filter { !it.archived && it.includeInTotal }
         .sumOf { account ->
             var balance = account.initialBalanceMinor
             txs.forEach { tx ->

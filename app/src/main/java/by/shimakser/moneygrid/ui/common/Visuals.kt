@@ -1,26 +1,8 @@
 package by.shimakser.moneygrid.ui.common
 
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccountBalance
-import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.Cake
-import androidx.compose.material.icons.filled.CardGiftcard
-import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DirectionsBus
-import androidx.compose.material.icons.filled.FitnessCenter
-import androidx.compose.material.icons.filled.Flight
-import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.automirrored.filled.Label
-import androidx.compose.material.icons.filled.LocalHospital
 import androidx.compose.material.icons.filled.LocalTaxi
-import androidx.compose.material.icons.filled.Payments
-import androidx.compose.material.icons.filled.Percent
-import androidx.compose.material.icons.filled.Restaurant
-import androidx.compose.material.icons.filled.Savings
-import androidx.compose.material.icons.filled.Science
-import androidx.compose.material.icons.filled.ShoppingCart
-import androidx.compose.material.icons.filled.SportsEsports
-import androidx.compose.material.icons.filled.Subscriptions
 import androidx.compose.material.icons.filled.Train
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -35,10 +17,11 @@ object Visuals {
 
     val accountIcons: List<String> = listOf("card", "wallet", "safe", "cash", "bank")
 
-    val categoryIcons: List<String> = listOf(
-        "flask", "cart", "restaurant", "bus", "health", "leisure", "gift", "candy",
-        "hobby", "subscriptions", "home", "percent", "vacation", "salary", "wallet", "card",
-    )
+    val accountPickerIcons: List<String> = IconCatalog.keys
+
+    val accountColors: List<String> = buildAccountColors()
+
+    val categoryIcons: List<String> = IconCatalog.keys
 
     fun color(hex: String): Color = try {
         Color(android.graphics.Color.parseColor(hex))
@@ -46,29 +29,7 @@ object Visuals {
         Color(0xFF607D8B)
     }
 
-    fun icon(key: String): ImageVector = when (key) {
-        "flask" -> Icons.Filled.Science
-        "cart" -> Icons.Filled.ShoppingCart
-        "restaurant" -> Icons.Filled.Restaurant
-        "bus" -> Icons.Filled.DirectionsBus
-        "health" -> Icons.Filled.LocalHospital
-        "leisure" -> Icons.Filled.SportsEsports
-        "gift" -> Icons.Filled.CardGiftcard
-        "candy" -> Icons.Filled.Cake
-        "hobby" -> Icons.Filled.FitnessCenter
-        "subscriptions" -> Icons.Filled.Subscriptions
-        "home" -> Icons.Filled.Home
-        "percent" -> Icons.Filled.Percent
-        "vacation" -> Icons.Filled.Flight
-        "salary" -> Icons.Filled.Payments
-        "wallet", "cash" -> Icons.Filled.AccountBalanceWallet
-        "card" -> Icons.Filled.CreditCard
-        "safe" -> Icons.Filled.Savings
-        "bank" -> Icons.Filled.AccountBalance
-        "taxi" -> Icons.Filled.LocalTaxi
-        "train" -> Icons.Filled.Train
-        else -> Icons.AutoMirrored.Filled.Label
-    }
+    fun icon(key: String): ImageVector = IconCatalog.icon(key)
 
     fun iconFor(category: CategoryEntity): ImageVector = iconForName(category.name, category.iconKey)
 
@@ -79,4 +40,42 @@ object Visuals {
         "Трансфер" -> Icons.Filled.Train
         else -> icon(iconKey)
     }
+}
+
+private fun buildAccountColors(): List<String> {
+    val hues = listOf(
+        2f, 8f, 350f, 340f, 328f, 312f, 296f, 280f, 264f, 248f,
+        232f, 216f, 204f, 192f, 178f, 164f, 148f, 128f, 108f, 88f, 68f, 52f, 36f, 22f,
+    )
+    val soft = listOf(
+        0.42f to 0.80f, 0.50f to 0.70f, 0.58f to 0.60f, 0.62f to 0.50f, 0.48f to 0.40f, 0.35f to 0.32f,
+    )
+    val vivid = listOf(
+        0.78f to 0.66f, 0.88f to 0.56f, 0.92f to 0.46f, 0.85f to 0.36f, 0.96f to 0.58f, 0.72f to 0.74f,
+    )
+    val colors = mutableListOf<String>()
+    hues.forEach { hue ->
+        soft.forEach { (saturation, light) -> colors += colorHex(Color.hsl(hue, saturation, light)) }
+        vivid.forEach { (saturation, light) -> colors += colorHex(Color.hsl(hue, saturation, light)) }
+    }
+    listOf(0.76f, 0.64f, 0.52f, 0.40f, 0.30f, 0.22f).forEach { light ->
+        colors += colorHex(Color.hsl(28f, 0.40f, light))
+    }
+    listOf(0.84f, 0.72f, 0.60f, 0.48f, 0.36f, 0.58f).forEach { light ->
+        colors += colorHex(Color.hsl(36f, 0.22f, light))
+    }
+    listOf(0.96f, 0.84f, 0.70f, 0.54f, 0.36f, 0.18f, 0.92f, 0.08f, 0.62f, 0.48f, 0.28f, 0.76f).forEach { light ->
+        colors += colorHex(Color.hsl(0f, 0f, light))
+    }
+    listOf(0.72f, 0.58f, 0.46f, 0.34f, 0.64f, 0.42f).forEach { light ->
+        colors += colorHex(Color.hsl(210f, 0.14f, light))
+    }
+    return colors.distinct()
+}
+
+private fun colorHex(color: Color): String {
+    val red = (color.red * 255).toInt().coerceIn(0, 255)
+    val green = (color.green * 255).toInt().coerceIn(0, 255)
+    val blue = (color.blue * 255).toInt().coerceIn(0, 255)
+    return String.format("#%02X%02X%02X", red, green, blue)
 }

@@ -19,4 +19,12 @@ data class AccountEntity(
     val colorHex: String = "#FFCA28",
     val archived: Boolean = false,
     val sortOrder: Int = 0,
+    val note: String = "",
+    /** When true, the balance is part of the "All accounts" total. */
+    val includeInTotal: Boolean = true,
+    val creditLimitMinor: Long = 0,
+    /** Money other people owe on a debt account. Balance is owed minus total debt. */
+    val owedMinor: Long = 0,
+    val goalMinor: Long = 0,
+    val countAsExpense: Boolean = false,
 )

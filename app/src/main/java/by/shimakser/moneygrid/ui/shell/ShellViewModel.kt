@@ -2,7 +2,6 @@ package by.shimakser.moneygrid.ui.shell
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import by.shimakser.moneygrid.data.model.AccountType
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Period
 import by.shimakser.moneygrid.data.model.Rates
@@ -33,7 +32,7 @@ class ShellViewModel : ViewModel() {
         settings,
     ) { accounts, rates, prefs ->
         val sum = accounts
-            .filter { !it.account.archived && it.account.type == AccountType.REGULAR }
+            .filter { !it.account.archived && it.account.includeInTotal }
             .sumOf { Rates.convert(it.balanceMinor, it.account.currency, prefs.baseCurrency, rates) }
         CurrencyFormat.format(sum, prefs.baseCurrency)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "р. 0.00")

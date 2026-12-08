@@ -1,22 +1,40 @@
 package by.shimakser.moneygrid.ui.screens.planning
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -55,6 +73,11 @@ data class AccountChoice(
     val currency: String,
 )
 
+data class GoalAccountChip(
+    val name: String,
+    val balance: String,
+)
+
 data class ForecastLineUi(
     val contribution: String,
     val months: String,
@@ -79,7 +102,7 @@ data class GoalCardUi(
     val gatheredText: String,
     val targetText: String,
     val leftText: String,
-    val accountsText: String,
+    val accounts: List<GoalAccountChip>,
     val forecast: List<ForecastLineUi>,
     val seed: GoalEditorSeed,
 )
@@ -171,8 +194,8 @@ private fun goalCard(
         gatheredText = CurrencyFormat.format(gathered, goal.currency),
         targetText = CurrencyFormat.format(goal.targetMinor, goal.currency),
         leftText = CurrencyFormat.format(left, goal.currency),
-        accountsText = linked.joinToString(" · ") {
-            "${it.account.name} ${CurrencyFormat.format(it.balanceMinor, it.account.currency)}"
+        accounts = linked.map {
+            GoalAccountChip(it.account.name, CurrencyFormat.format(it.balanceMinor, it.account.currency))
         },
         forecast = forecast.map { row ->
             ForecastLineUi(
@@ -224,7 +247,7 @@ fun PlanningScreen(
             )
         }
         state.goals.forEach { goal ->
-            GoalCard(goal, english, onClick = { editor = goal.seed }, onDelete = { pendingDelete = goal.id })
+            GoalCard(goal, english, onClick = { editor = goal.seed })
         }
     }
     val seed = editor
@@ -238,6 +261,7 @@ fun PlanningScreen(
                 viewModel.save(it)
                 editor = null
             },
+            onDelete = { pendingDelete = seed.id },
         )
     }
     if (pendingDelete != null) {
@@ -249,6 +273,7 @@ fun PlanningScreen(
                 TextButton(onClick = {
                     viewModel.delete(pendingDelete!!)
                     pendingDelete = null
+                    editor = null
                 }) { Text(tr(english, "Удалить", "Delete")) }
             },
             dismissButton = {
@@ -268,65 +293,90 @@ private fun blankGoal(choices: List<AccountChoice>) = GoalEditorSeed(
     accountIds = emptyList(),
 )
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GoalCard(goal: GoalCardUi, english: Boolean, onClick: () -> Unit, onDelete: () -> Unit) {
+private fun GoalCard(goal: GoalCardUi, english: Boolean, onClick: () -> Unit) {
     Surface(
         modifier = Modifier.fillMaxWidth().padding(top = 12.dp).clickable(onClick = onClick),
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceVariant,
     ) {
-        Column(Modifier.padding(14.dp)) {
+        Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(goal.name, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
+                Text(goal.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                 Text(goal.percentText, color = IncomeGreen, fontWeight = FontWeight.SemiBold)
             }
             LinearProgressIndicator(
                 progress = { goal.progress },
-                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                modifier = Modifier.fillMaxWidth().padding(top = 10.dp),
                 color = IncomeGreen,
                 trackColor = MaterialTheme.colorScheme.surface,
             )
-            Text(
-                "${tr(english, "Собрано", "Saved")} ${goal.gatheredText}",
-                modifier = Modifier.padding(top = 8.dp),
-            )
-            Text("${tr(english, "Цель", "Goal")} ${goal.targetText}")
-            Text("${tr(english, "Осталось", "Left")} ${goal.leftText}")
-            if (goal.accountsText.isNotEmpty()) {
-                Text(
-                    goal.accountsText,
-                    modifier = Modifier.padding(top = 4.dp),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    style = MaterialTheme.typography.bodySmall,
-                )
+            Row(Modifier.fillMaxWidth().padding(top = 14.dp)) {
+                Metric(tr(english, "Собрано", "Saved"), goal.gatheredText, Modifier.weight(1f))
+                Metric(tr(english, "Цель", "Goal"), goal.targetText, Modifier.weight(1f))
+                Metric(tr(english, "Осталось", "Left"), goal.leftText, Modifier.weight(1f))
+            }
+            if (goal.accounts.isNotEmpty()) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth().padding(top = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    goal.accounts.forEach { account ->
+                        Column(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surface)
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(account.name, style = MaterialTheme.typography.labelMedium)
+                            Text(account.balance, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
             }
             ForecastTable(goal.forecast, english)
-            TextButton(onClick = onDelete) { Text(tr(english, "Удалить", "Delete")) }
         }
+    }
+}
+
+@Composable
+private fun Metric(label: String, value: String, modifier: Modifier) {
+    Column(modifier) {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium, modifier = Modifier.padding(top = 2.dp))
     }
 }
 
 @Composable
 private fun ForecastTable(rows: List<ForecastLineUi>, english: Boolean) {
     if (rows.isEmpty()) return
-    Column(Modifier.padding(top = 12.dp)) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(top = 16.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .padding(12.dp),
+    ) {
         Text(
             tr(english, "При ежемесячном вкладе", "Monthly contribution"),
             style = MaterialTheme.typography.labelMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
-        Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        Row(Modifier.fillMaxWidth().padding(top = 10.dp)) {
             HeaderCell(tr(english, "Вклад", "Put"), Modifier.weight(1.3f))
             HeaderCell(tr(english, "Мес.", "Mo."), Modifier.weight(0.8f))
             HeaderCell(tr(english, "Лет", "Yrs"), Modifier.weight(0.8f))
-            HeaderCell(tr(english, "Дата", "Date"), Modifier.weight(1f))
+            HeaderCell(tr(english, "Дата", "Date"), Modifier.weight(1.1f))
         }
         rows.forEach { row ->
-            Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp)) {
                 Text(row.contribution, modifier = Modifier.weight(1.3f), style = MaterialTheme.typography.bodySmall)
                 Text(row.months, modifier = Modifier.weight(0.8f), style = MaterialTheme.typography.bodySmall)
                 Text(row.years, modifier = Modifier.weight(0.8f), style = MaterialTheme.typography.bodySmall)
-                Text(row.date, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                Text(row.date, modifier = Modifier.weight(1.1f), style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -337,6 +387,7 @@ private fun HeaderCell(text: String, modifier: Modifier) {
     Text(text, modifier, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun GoalEditor(
     english: Boolean,
@@ -344,6 +395,7 @@ private fun GoalEditor(
     choices: List<AccountChoice>,
     onDismiss: () -> Unit,
     onSave: (GoalEditorSeed) -> Unit,
+    onDelete: () -> Unit,
 ) {
     var name by remember(seed.id) { mutableStateOf(seed.name) }
     var target by remember(seed.id) { mutableStateOf(seed.targetText) }
@@ -351,46 +403,87 @@ private fun GoalEditor(
     var contributions by remember(seed.id) { mutableStateOf(seed.contributionsText) }
     var selected by remember(seed.id) { mutableStateOf(seed.accountIds.toSet()) }
     var error by remember { mutableStateOf(false) }
-    AlertDialog(
+    var pickingCurrency by remember { mutableStateOf(false) }
+    var editingTarget by remember { mutableStateOf(false) }
+    var targetDraft by remember(seed.id) { mutableStateOf(seed.targetText) }
+    fun commit() {
+        val next = seed.copy(
+            name = name,
+            targetText = target,
+            currency = currency,
+            contributionsText = contributions,
+            accountIds = selected.toList(),
+        )
+        val amount = Money.toMinorOrNull(target)
+        if (amount == null || amount <= 0L || selected.isEmpty()) {
+            error = true
+        } else {
+            onSave(next)
+        }
+    }
+    Dialog(
         onDismissRequest = onDismiss,
-        title = { Text(tr(english, "Цель", "Goal")) },
-        text = {
-            Column(Modifier.verticalScroll(rememberScrollState())) {
-                OutlinedTextField(name, { name = it }, label = { Text(tr(english, "Название", "Name")) }, singleLine = true)
-                OutlinedTextField(
-                    target,
-                    { target = it },
-                    label = { Text(tr(english, "Сумма цели", "Target")) },
-                    singleLine = true,
-                    modifier = Modifier.padding(top = 8.dp),
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(
+            Modifier
+                .fillMaxSize()
+                .background(MaterialTheme.colorScheme.background)
+                .windowInsetsPadding(WindowInsets.safeDrawing),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                IconButton(onClick = onDismiss) { Icon(Icons.Filled.Close, contentDescription = tr(english, "Закрыть", "Close")) }
+                Text(
+                    tr(english, "Цель", "Goal"),
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
                 )
-                Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    CurrencyFormat.choices.forEach { code ->
-                        TextButton(onClick = { currency = code }) {
-                            Text(code, color = if (currency == code) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant)
+                Button(onClick = { commit() }, shape = RoundedCornerShape(50)) {
+                    Text(tr(english, "Готово", "Done"))
+                }
+            }
+            Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text(tr(english, "Название", "Name")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                )
+                SectionLabel(tr(english, "Цель", "Goal"))
+                EditorRow(Icons.Filled.Flag, tr(english, "Сумма цели", "Target"), target.ifBlank { "0" }) {
+                    targetDraft = target
+                    editingTarget = true
+                }
+                EditorRow(Icons.Filled.Savings, tr(english, "Валюта", "Currency"), currency) { pickingCurrency = true }
+                SectionLabel(tr(english, "Счета", "Accounts"))
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    choices.forEach { choice ->
+                        val on = choice.id in selected
+                        Column(
+                            Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (on) MaterialTheme.colorScheme.primary.copy(alpha = 0.22f) else MaterialTheme.colorScheme.surfaceVariant)
+                                .clickable {
+                                    selected = if (on) selected - choice.id else selected + choice.id
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                        ) {
+                            Text(choice.name, fontWeight = if (on) FontWeight.SemiBold else FontWeight.Normal)
+                            Text(choice.balanceText, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
-                Text(tr(english, "Счета", "Accounts"), modifier = Modifier.padding(top = 8.dp))
-                choices.forEach { choice ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = choice.id in selected,
-                            onCheckedChange = { checked ->
-                                selected = if (checked) selected + choice.id else selected - choice.id
-                            },
-                        )
-                        Column {
-                            Text(choice.name)
-                            Text(choice.balanceText, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
-                }
+                SectionLabel(tr(english, "Прогноз", "Forecast"))
                 OutlinedTextField(
                     contributions,
                     { contributions = it },
                     label = { Text(tr(english, "Вклады через запятую", "Contributions, comma separated")) },
-                    modifier = Modifier.padding(top = 8.dp),
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 if (error) {
                     Text(
@@ -399,25 +492,78 @@ private fun GoalEditor(
                         modifier = Modifier.padding(top = 8.dp),
                     )
                 }
-            }
-        },
-        confirmButton = {
-            TextButton(onClick = {
-                val next = seed.copy(
-                    name = name,
-                    targetText = target,
-                    currency = currency,
-                    contributionsText = contributions,
-                    accountIds = selected.toList(),
-                )
-                val amount = Money.toMinorOrNull(target)
-                if (amount == null || amount <= 0L || selected.isEmpty()) {
-                    error = true
-                } else {
-                    onSave(next)
+                if (seed.id != null) {
+                    Row(Modifier.padding(top = 16.dp, bottom = 24.dp), verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(onClick = onDelete) {
+                            Text(tr(english, "Удалить", "Delete"), color = MaterialTheme.colorScheme.error)
+                        }
+                        TextButton(onClick = onDismiss) { Text(tr(english, "Отмена", "Cancel")) }
+                    }
                 }
-            }) { Text(tr(english, "Сохранить", "Save")) }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text(tr(english, "Отмена", "Cancel")) } },
+            }
+        }
+    }
+    if (pickingCurrency) {
+        AlertDialog(
+            onDismissRequest = { pickingCurrency = false },
+            title = { Text(tr(english, "Валюта", "Currency")) },
+            text = {
+                Column {
+                    CurrencyFormat.choices.forEach { code ->
+                        TextButton(onClick = {
+                            currency = code
+                            pickingCurrency = false
+                        }, modifier = Modifier.fillMaxWidth()) {
+                            Text(code, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = { TextButton(onClick = { pickingCurrency = false }) { Text(tr(english, "Отмена", "Cancel")) } },
+        )
+    }
+    if (editingTarget) {
+        AlertDialog(
+            onDismissRequest = { editingTarget = false },
+            title = { Text(tr(english, "Сумма цели", "Target")) },
+            text = {
+                OutlinedTextField(targetDraft, { targetDraft = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    target = targetDraft
+                    editingTarget = false
+                }) { Text(tr(english, "Готово", "Done")) }
+            },
+            dismissButton = { TextButton(onClick = { editingTarget = false }) { Text(tr(english, "Отмена", "Cancel")) } },
+        )
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String) {
+    Text(
+        text,
+        color = MaterialTheme.colorScheme.primary,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.padding(top = 20.dp, bottom = 8.dp),
     )
+}
+
+@Composable
+private fun EditorRow(icon: ImageVector, title: String, value: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+        Column(Modifier.weight(1f).padding(start = 16.dp)) {
+            Text(title, style = MaterialTheme.typography.bodyLarge)
+            if (value.isNotBlank()) {
+                Text(value, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+    HorizontalDivider()
 }

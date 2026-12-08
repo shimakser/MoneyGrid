@@ -49,6 +49,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import by.shimakser.moneygrid.data.local.entity.CategoryEntity
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Period
@@ -56,6 +58,7 @@ import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.UiDates
 import by.shimakser.moneygrid.ui.common.Visuals
 import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.IconColorPicker
 import by.shimakser.moneygrid.ui.entry.AmountExpression
 import java.time.YearMonth
 
@@ -212,27 +215,28 @@ fun CategoryEditor(
         }
     }
     if (pickingIcon) {
-        AlertDialog(
+        Dialog(
             onDismissRequest = { pickingIcon = false },
-            title = { Text(tr(english, "Значок", "Icon")) },
-            text = {
-                Column {
-                    Visuals.categoryIcons.chunked(4).forEach { row ->
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            row.forEach { key ->
-                                IconButton(onClick = {
-                                    onChange(category.copy(name = name.trim().ifBlank { category.name }, iconKey = key))
-                                    pickingIcon = false
-                                }) {
-                                    Icon(Visuals.icon(key), contentDescription = null)
-                                }
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = { TextButton(onClick = { pickingIcon = false }) { Text("OK") } },
-        )
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            IconColorPicker(
+                iconKey = category.iconKey,
+                colorHex = category.colorHex,
+                english = english,
+                title = tr(english, "Значок категории", "Category icon"),
+                onDismiss = { pickingIcon = false },
+                onDone = { icon, color ->
+                    onChange(
+                        category.copy(
+                            name = name.trim().ifBlank { category.name },
+                            iconKey = icon,
+                            colorHex = color,
+                        ),
+                    )
+                    pickingIcon = false
+                },
+            )
+        }
     }
     if (pickingCurrency) {
         AlertDialog(

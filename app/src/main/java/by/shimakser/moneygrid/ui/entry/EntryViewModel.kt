@@ -14,6 +14,7 @@ import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
+import by.shimakser.moneygrid.ui.common.tr
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -131,12 +132,12 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
         val state = _uiState.value
         val amount = AmountExpression.evaluate(state.expression)
         if (amount == null) {
-            _uiState.update { it.copy(error = "Введите сумму") }
+            _uiState.update { it.copy(error = message("Введите сумму", "Enter an amount")) }
             return
         }
         val account = state.accounts.firstOrNull { it.id == state.accountId }
         if (account == null) {
-            _uiState.update { it.copy(error = "Выберите счёт") }
+            _uiState.update { it.copy(error = message("Выберите счёт", "Choose an account")) }
             return
         }
         val minor = Money.toMinor(amount)
@@ -144,14 +145,14 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
             TransactionType.EXPENSE, TransactionType.INCOME -> {
                 val categoryId = state.subcategoryId ?: state.categoryId
                 if (categoryId == null) {
-                    _uiState.update { it.copy(error = "Выберите категорию") }
+                    _uiState.update { it.copy(error = message("Выберите категорию", "Choose a category")) }
                     return
                 }
                 val categoryCurrency = state.categories.firstOrNull { it.id == state.categoryId }?.currency ?: Money.BASE_CURRENCY
                 val dual = categoryCurrency != account.currency
                 val accountMinor = if (dual) {
                     Money.toMinorOrNull(state.secondaryText) ?: run {
-                        _uiState.update { it.copy(error = "Введите сумму на счёте") }
+                        _uiState.update { it.copy(error = message("Введите сумму на счёте", "Enter the account amount")) }
                         return
                     }
                 } else {
@@ -178,18 +179,18 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
             TransactionType.TRANSFER -> {
                 val to = state.accounts.firstOrNull { it.id == state.toAccountId }
                 if (to == null) {
-                    _uiState.update { it.copy(error = "Выберите счёт зачисления") }
+                    _uiState.update { it.copy(error = message("Выберите счёт зачисления", "Choose the account to receive")) }
                     return
                 }
                 if (to.id == account.id) {
-                    _uiState.update { it.copy(error = "Выберите другой счёт") }
+                    _uiState.update { it.copy(error = message("Выберите другой счёт", "Choose a different account")) }
                     return
                 }
                 val amount2 = if (account.currency == to.currency) {
                     minor
                 } else {
                     Money.toMinorOrNull(state.secondaryText) ?: run {
-                        _uiState.update { it.copy(error = "Введите сумму зачисления") }
+                        _uiState.update { it.copy(error = message("Введите сумму зачисления", "Enter the amount received")) }
                         return
                     }
                 }
@@ -211,6 +212,12 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
             if (state.editingId == null) repository.addTransaction(entity) else repository.updateTransaction(entity)
             onDone()
         }
+    }
+
+    fun duplicate(onDone: () -> Unit) {
+        if (_uiState.value.editingId == null) return
+        _uiState.update { it.copy(editingId = null) }
+        save(onDone)
     }
 
     fun delete(onDone: () -> Unit) {
@@ -346,6 +353,9 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
             ready = true,
         )
     }
+
+    private fun message(ru: String, en: String): String =
+        tr(ServiceLocator.settings.current.english, ru, en)
 
     companion object {
         fun factory(request: EntryRequest): ViewModelProvider.Factory =

@@ -24,7 +24,7 @@ enum class TopLevelDestination(
     fun title(english: Boolean): String = when (this) {
         Accounts -> tr(english, "Счета", "Accounts")
         Categories -> tr(english, "Категории", "Categories")
-        Operations -> tr(english, "Операции", "Operations")
+        Operations -> tr(english, "Операции", "Transactions")
         Overview -> tr(english, "Обзор", "Overview")
         Budget -> tr(english, "Бюджет", "Budget")
         Planning -> tr(english, "Планирование", "Planning")
