@@ -34,4 +34,7 @@ interface BudgetDao {
 
     @Delete
     suspend fun delete(budget: BudgetEntity)
+
+    @Query("DELETE FROM budgets WHERE periodYearMonth = :yearMonth")
+    suspend fun deleteForMonth(yearMonth: Int)
 }

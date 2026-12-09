@@ -24,6 +24,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.EditCalendar
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Info
@@ -69,6 +70,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import by.shimakser.moneygrid.data.backup.DataTools
+import by.shimakser.moneygrid.data.model.CurrencyCatalog
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.MoneyFormatStyle
 import by.shimakser.moneygrid.data.settings.AppLanguage
@@ -78,6 +80,8 @@ import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.reminder.ReminderScheduler
 import by.shimakser.moneygrid.ui.common.UiDates
 import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.CurrencyPickerPage
+import by.shimakser.moneygrid.ui.components.CurrencyPickerScreen
 import by.shimakser.moneygrid.ui.navigation.TopLevelDestination
 import by.shimakser.moneygrid.ui.theme.GridBlue
 import kotlinx.coroutines.launch
@@ -142,6 +146,20 @@ fun SettingsScreen(onBack: () -> Unit) {
             ReminderScheduler.apply(context, ServiceLocator.settings.current)
         }
     }
+    if (dialog == "currency") {
+        CurrencyPickerScreen(
+            english = english,
+            selected = settings.baseCurrency,
+            title = tr(english, "Валюта по умолчанию", "Default currency"),
+            initialPage = if (CurrencyCatalog.isMain(settings.baseCurrency)) CurrencyPickerPage.MAIN else CurrencyPickerPage.OTHER,
+            onClose = { dialog = null },
+            onPick = { code ->
+                ServiceLocator.settings.update { it.copy(baseCurrency = code) }
+                dialog = null
+            },
+        )
+        return
+    }
     CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
     Column(
         Modifier
@@ -176,6 +194,12 @@ fun SettingsScreen(onBack: () -> Unit) {
                 settings.budgetEnabled,
             ) { enabled -> ServiceLocator.settings.update { it.copy(budgetEnabled = enabled) } }
             ToggleRow(
+                Icons.Filled.EditCalendar,
+                tr(english, "Цели", "Goals"),
+                null,
+                settings.planningEnabled,
+            ) { enabled -> ServiceLocator.settings.update { it.copy(planningEnabled = enabled) } }
+            ToggleRow(
                 Icons.Filled.Fingerprint,
                 tr(english, "Пароль", "Password"),
                 tr(english, "Через 30 секунд", "After 30 seconds"),
@@ -209,7 +233,7 @@ fun SettingsScreen(onBack: () -> Unit) {
             SettingRow(
                 Icons.Outlined.Payments,
                 tr(english, "Основная валюта", "Base currency"),
-                currencyLabel(settings.baseCurrency, english),
+                CurrencyCatalog.label(settings.baseCurrency, english),
             ) { dialog = "currency" }
             SettingRow(
                 Icons.Filled.Description,
@@ -245,16 +269,15 @@ fun SettingsScreen(onBack: () -> Unit) {
         ) { value -> ServiceLocator.settings.update { it.copy(theme = AppTheme.valueOf(value)) } }
         "start" -> ChoiceDialog(
             tr(english, "Начальный экран", "Start screen"),
-            TopLevelDestination.entries.map { it.route to it.title(english) },
+            TopLevelDestination.entries
+                .filter { destination ->
+                    (settings.budgetEnabled || destination != TopLevelDestination.Budget) &&
+                        (settings.planningEnabled || destination != TopLevelDestination.Planning)
+                }
+                .map { it.route to it.title(english) },
             settings.startScreen,
             { dialog = null },
         ) { value -> ServiceLocator.settings.update { it.copy(startScreen = value) } }
-        "currency" -> ChoiceDialog(
-            tr(english, "Основная валюта", "Base currency"),
-            CurrencyFormat.choices.map { it to currencyLabel(it, english) },
-            settings.baseCurrency,
-            { dialog = null },
-        ) { value -> ServiceLocator.settings.update { it.copy(baseCurrency = value) } }
         "format" -> ChoiceDialog(
             tr(english, "Формат валюты", "Currency format"),
             MoneyFormatStyle.entries.map { style ->
@@ -600,18 +623,6 @@ private fun PinSetupDialog(english: Boolean, onDismiss: () -> Unit, onSave: (Str
         confirmButton = {},
         dismissButton = { TextButton(onClick = onDismiss) { Text(tr(english, "Отмена", "Cancel")) } },
     )
-}
-
-private fun currencyLabel(code: String, english: Boolean): String {
-    val name = when (code) {
-        "BYN" -> tr(english, "Белорусский рубль", "Belarusian rouble")
-        "USD" -> tr(english, "Доллар США", "US dollar")
-        "EUR" -> tr(english, "Евро", "Euro")
-        "RUB" -> tr(english, "Российский рубль", "Russian rouble")
-        "GEL" -> tr(english, "Лари", "Lari")
-        else -> code
-    }
-    return "$name — ${CurrencyFormat.symbol(code)}"
 }
 
 private fun formatSample(settings: AppSettings): String {

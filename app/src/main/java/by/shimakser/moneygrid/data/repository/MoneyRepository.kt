@@ -128,6 +128,14 @@ class MoneyRepository(private val db: MoneyGridDatabase) {
 
     suspend fun addBudget(budget: BudgetEntity): Long = budgetDao.insert(budget)
 
+    /** Replaces every plan line of one month. An empty list clears that month. */
+    suspend fun replaceMonthBudgets(yearMonth: Int, rows: List<BudgetEntity>) {
+        db.withTransaction {
+            budgetDao.deleteForMonth(yearMonth)
+            if (rows.isNotEmpty()) budgetDao.insertAll(rows)
+        }
+    }
+
     suspend fun upsertCategoryBudget(categoryId: Long, yearMonth: Int, amountMinor: Long, currency: String) {
         val existing = budgetDao.findByCategoryAndMonth(categoryId, yearMonth)
         if (amountMinor <= 0L) {

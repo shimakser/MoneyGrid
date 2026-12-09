@@ -33,11 +33,15 @@ class SettingsStore(context: Context) {
             .putString(KEY_THEME, next.theme.name)
             .putString(KEY_START, next.startScreen)
             .putBoolean(KEY_BUDGET, next.budgetEnabled)
+            .putBoolean(KEY_PLANNING, next.planningEnabled)
             .putBoolean(KEY_PIN_ENABLED, next.pinEnabled)
             .putString(KEY_PIN_HASH, next.pinHash)
             .putBoolean(KEY_NOTIFICATIONS, next.notificationsEnabled)
             .putInt(KEY_NOTIFICATION_MINUTES, next.notificationMinutes)
             .putString(KEY_CURRENCY, next.baseCurrency)
+            .putBoolean(KEY_CURRENCY_CHOSEN, next.currencyChosen)
+            .putString(KEY_ANALYSIS_PRIMARY, next.analysisPrimary)
+            .putString(KEY_ANALYSIS_SECONDARY, next.analysisSecondary)
             .putString(KEY_FORMAT, next.formatStyle.name)
             .putBoolean(KEY_WEEK_SUNDAY, next.weekStartsOnSunday)
             .putInt(KEY_MONTH_START, next.monthStartDay.coerceIn(1, 28))
@@ -79,11 +83,15 @@ class SettingsStore(context: Context) {
         theme = enum(prefs.getString(KEY_THEME, null), AppTheme.DARK),
         startScreen = prefs.getString(KEY_START, null) ?: "accounts",
         budgetEnabled = prefs.getBoolean(KEY_BUDGET, true),
+        planningEnabled = prefs.getBoolean(KEY_PLANNING, true),
         pinEnabled = prefs.getBoolean(KEY_PIN_ENABLED, false),
         pinHash = prefs.getString(KEY_PIN_HASH, null).orEmpty(),
         notificationsEnabled = prefs.getBoolean(KEY_NOTIFICATIONS, false),
         notificationMinutes = prefs.getInt(KEY_NOTIFICATION_MINUTES, 20 * 60),
         baseCurrency = prefs.getString(KEY_CURRENCY, null) ?: "BYN",
+        currencyChosen = prefs.getBoolean(KEY_CURRENCY_CHOSEN, prefs.contains(KEY_CURRENCY)),
+        analysisPrimary = prefs.getString(KEY_ANALYSIS_PRIMARY, null) ?: "USD",
+        analysisSecondary = prefs.getString(KEY_ANALYSIS_SECONDARY, null).orEmpty(),
         formatStyle = enum(prefs.getString(KEY_FORMAT, null), MoneyFormatStyle.SIGN_SYMBOL_AMOUNT),
         weekStartsOnSunday = prefs.getBoolean(KEY_WEEK_SUNDAY, false),
         monthStartDay = prefs.getInt(KEY_MONTH_START, 1).coerceIn(1, 28),
@@ -104,11 +112,15 @@ class SettingsStore(context: Context) {
         private const val KEY_THEME = "theme"
         private const val KEY_START = "start_screen"
         private const val KEY_BUDGET = "budget_enabled"
+        private const val KEY_PLANNING = "planning_enabled"
         private const val KEY_PIN_ENABLED = "pin_enabled"
         private const val KEY_PIN_HASH = "pin_hash"
         private const val KEY_NOTIFICATIONS = "notifications"
         private const val KEY_NOTIFICATION_MINUTES = "notification_minutes"
         private const val KEY_CURRENCY = "base_currency"
+        private const val KEY_CURRENCY_CHOSEN = "currency_chosen"
+        private const val KEY_ANALYSIS_PRIMARY = "analysis_primary"
+        private const val KEY_ANALYSIS_SECONDARY = "analysis_secondary"
         private const val KEY_FORMAT = "format"
         private const val KEY_WEEK_SUNDAY = "week_sunday"
         private const val KEY_MONTH_START = "month_start"

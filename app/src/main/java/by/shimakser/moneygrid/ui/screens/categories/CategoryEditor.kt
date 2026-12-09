@@ -16,13 +16,16 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Paid
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -52,12 +55,14 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import by.shimakser.moneygrid.data.local.entity.CategoryEntity
+import by.shimakser.moneygrid.data.model.CurrencyCatalog
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Period
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.UiDates
 import by.shimakser.moneygrid.ui.common.Visuals
 import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.CurrencyPickerDialog
 import by.shimakser.moneygrid.ui.components.IconColorPicker
 import by.shimakser.moneygrid.ui.entry.AmountExpression
 import java.time.YearMonth
@@ -72,9 +77,17 @@ fun CategoryEditor(
     onConvert: (Long) -> Unit,
     onMerge: (Long, Long) -> Unit,
     onDelete: (Long) -> Unit,
+    onCreate: (CategoryEntity, List<String>) -> Unit = { _, _ -> },
 ) {
     val english = ServiceLocator.settings.settings.collectAsState().value.english
+    val isNew = category.id == 0L
     var name by remember(category.id, category.name) { mutableStateOf(category.name) }
+    var iconKey by remember(category.id) { mutableStateOf(category.iconKey) }
+    var colorHex by remember(category.id) { mutableStateOf(category.colorHex) }
+    var currency by remember(category.id) { mutableStateOf(category.currency) }
+    var archived by remember(category.id) { mutableStateOf(category.archived) }
+    var pendingChildren by remember(category.id) { mutableStateOf(listOf<String>()) }
+    var error by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Long?>(null) }
     var mergeSource by remember { mutableStateOf<Long?>(null) }
     var adding by remember { mutableStateOf(false) }
@@ -88,34 +101,65 @@ fun CategoryEditor(
                 .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }) {}
                 .windowInsetsPadding(WindowInsets.safeDrawing),
         ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = {
-                    if (name.isNotBlank() && name != category.name) onChange(category.copy(name = name.trim()))
-                    onBack()
-                }) {
-                    Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = null)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp)) {
+                IconButton(onClick = onBack) {
+                    Icon(Icons.Filled.Close, contentDescription = tr(english, "Закрыть", "Close"))
                 }
-                Text(tr(english, "Категория", "Category"), style = MaterialTheme.typography.titleLarge)
+                Text(
+                    if (isNew) tr(english, "Новая категория", "New category") else name.ifBlank { tr(english, "Категория", "Category") },
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleLarge,
+                )
+                Button(
+                    onClick = {
+                        if (name.isBlank()) {
+                            error = true
+                            return@Button
+                        }
+                        val next = category.copy(
+                            name = name.trim(),
+                            iconKey = iconKey,
+                            colorHex = colorHex,
+                            currency = currency,
+                            archived = archived,
+                        )
+                        if (isNew) onCreate(next, pendingChildren) else {
+                            onChange(next)
+                            onBack()
+                        }
+                    },
+                    shape = RoundedCornerShape(50),
+                ) {
+                    Text(tr(english, "Готово", "Done"))
+                }
             }
             Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp)) {
-                Text(tr(english, "Название", "Name"), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth(),
-                )
-                Box(Modifier.fillMaxWidth().padding(top = 8.dp), contentAlignment = Alignment.CenterEnd) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text(tr(english, "Название", "Name")) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f),
+                    )
                     Box(
                         Modifier
-                            .size(56.dp)
-                            .clip(CircleShape)
-                            .background(Visuals.color(category.colorHex))
+                            .padding(start = 12.dp)
+                            .size(64.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(Visuals.color(colorHex))
                             .clickable { pickingIcon = true },
                         contentAlignment = Alignment.Center,
                     ) {
-                        Icon(Visuals.icon(category.iconKey), contentDescription = null, tint = Color.White)
+                        Icon(Visuals.icon(iconKey), contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
                     }
+                }
+                if (error) {
+                    Text(
+                        tr(english, "Введите название", "Enter a name"),
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
                 }
                 Text(
                     tr(english, "Настройки", "Settings"),
@@ -127,12 +171,10 @@ fun CategoryEditor(
                     Modifier.fillMaxWidth().clickable { pickingCurrency = true }.padding(vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column(Modifier.weight(1f)) {
+                    Icon(Icons.Filled.Paid, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Column(Modifier.padding(start = 12.dp)) {
                         Text(tr(english, "Валюта категории", "Category currency"))
-                        Text(
-                            currencyLabel(category.currency),
-                            color = MaterialTheme.colorScheme.primary,
-                        )
+                        Text(CurrencyCatalog.label(currency, english), color = MaterialTheme.colorScheme.primary)
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
@@ -141,6 +183,11 @@ fun CategoryEditor(
                     color = MaterialTheme.colorScheme.primary,
                     fontWeight = FontWeight.SemiBold,
                 )
+                if (isNew) {
+                    pendingChildren.forEach { child ->
+                        Text(child, modifier = Modifier.padding(vertical = 8.dp))
+                    }
+                }
                 children.forEach { child ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
                         Icon(Visuals.icon(child.iconKey), contentDescription = null, tint = Visuals.color(child.colorHex))
@@ -190,15 +237,17 @@ fun CategoryEditor(
                     Icon(Icons.Filled.Add, contentDescription = null)
                     Text(tr(english, "Добавить подкатегорию", "Add subcategory"), modifier = Modifier.padding(start = 8.dp))
                 }
+                if (!isNew) {
                 HorizontalDivider(Modifier.padding(vertical = 8.dp))
                 Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     Text(tr(english, "Архивная категория", "Archive category"), modifier = Modifier.padding(start = 12.dp).weight(1f))
-                    Switch(checked = category.archived, onCheckedChange = { onChange(category.copy(name = name.trim().ifBlank { category.name }, archived = it)) })
+                    Switch(checked = archived, onCheckedChange = { archived = it })
                 }
                 TextButton(onClick = { onDelete(category.id) }) {
                     Icon(Icons.Filled.Delete, contentDescription = null, tint = MaterialTheme.colorScheme.error)
                     Text(tr(english, "Удалить категорию", "Delete category"), color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(start = 8.dp))
+                }
                 }
             }
         }
@@ -209,8 +258,8 @@ fun CategoryEditor(
             "",
             tr(english, "Добавить", "Add"),
             { adding = false },
-        ) {
-            onAddChild(it)
+        ) { childName ->
+            if (isNew) pendingChildren = pendingChildren + childName else onAddChild(childName)
             adding = false
         }
     }
@@ -220,43 +269,29 @@ fun CategoryEditor(
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             IconColorPicker(
-                iconKey = category.iconKey,
-                colorHex = category.colorHex,
+                iconKey = iconKey,
+                colorHex = colorHex,
                 english = english,
                 title = tr(english, "Значок категории", "Category icon"),
                 onDismiss = { pickingIcon = false },
                 onDone = { icon, color ->
-                    onChange(
-                        category.copy(
-                            name = name.trim().ifBlank { category.name },
-                            iconKey = icon,
-                            colorHex = color,
-                        ),
-                    )
+                    iconKey = icon
+                    colorHex = color
                     pickingIcon = false
                 },
             )
         }
     }
     if (pickingCurrency) {
-        AlertDialog(
-            onDismissRequest = { pickingCurrency = false },
-            title = { Text(tr(english, "Валюта категории", "Category currency")) },
-            text = {
-                Column {
-                    CurrencyFormat.choices.forEach { code ->
-                        Text(
-                            currencyLabel(code),
-                            modifier = Modifier.fillMaxWidth().clickable {
-                                onChange(category.copy(name = name.trim().ifBlank { category.name }, currency = code))
-                                pickingCurrency = false
-                            }.padding(vertical = 10.dp),
-                            color = if (code == category.currency) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
+        CurrencyPickerDialog(
+            english = english,
+            selected = currency,
+            title = tr(english, "Валюта категории", "Category currency"),
+            onDismiss = { pickingCurrency = false },
+            onPick = {
+                currency = it
+                pickingCurrency = false
             },
-            confirmButton = { TextButton(onClick = { pickingCurrency = false }) { Text("OK") } },
         )
     }
     val source = mergeSource
@@ -285,8 +320,6 @@ fun CategoryEditor(
         )
     }
 }
-
-private fun currencyLabel(code: String): String = "${CurrencyFormat.symbol(code)}  $code"
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable

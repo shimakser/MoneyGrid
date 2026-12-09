@@ -74,7 +74,6 @@ import by.shimakser.moneygrid.ui.common.UiDates
 import by.shimakser.moneygrid.ui.common.Visuals
 import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.components.DonutChart
-import by.shimakser.moneygrid.ui.components.NameDialog
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import kotlin.math.roundToInt
@@ -95,6 +94,9 @@ data class SliceUi(
     val totalText: String,
     val colorHex: String,
     val iconKey: String,
+    /** Remainder of the month plan. Null when this month has no plan. */
+    val planText: String? = null,
+    val planOver: Boolean = false,
 )
 
 data class CategoriesUiState(
@@ -119,10 +121,12 @@ class CategoriesViewModel : ViewModel() {
         repository.observeCategories(),
         repository.observeTransactions(),
         repository.observeRates(),
-        combine(mode, month) { selected, period -> selected to period },
+        combine(mode, month, repository.observeBudgets()) { selected, period, budgets ->
+            Triple(selected, period, budgets)
+        },
         ServiceLocator.settings.settings,
     ) { categories, txs, rates, extra, settings ->
-        val (selected, period) = extra
+        val (selected, period, budgets) = extra
         val start = settings.monthStartDay
         val base = settings.baseCurrency
         fun show(byn: Long) = CurrencyFormat.format(Rates.fromBase(byn, base, rates), base)
@@ -136,10 +140,21 @@ class CategoriesViewModel : ViewModel() {
         val counts = parents.associate { parent ->
             parent.id to Ledger.countFor(txs, categories, period, parent.id, start)
         }
+        val planKey = Period.key(period)
+        fun budgetMinor(categoryId: Long): Long? {
+            val rows = budgets.filter {
+                it.categoryId == categoryId && (it.periodYearMonth == planKey || it.periodYearMonth == null)
+            }
+            val row = rows.firstOrNull { it.periodYearMonth == planKey } ?: rows.firstOrNull()
+            return row?.expectedAmountMinor?.let { Rates.toBase(it, row.currency, rates) }
+        }
+        val monthHasPlan = parents.any { (budgetMinor(it.id) ?: 0L) > 0L }
         CategoriesUiState(
             mode = selected,
             slices = parents.map { category ->
                 val amount = totals[category.id] ?: 0L
+                val planned = budgetMinor(category.id)
+                val left = if (planned != null && planned > 0L) planned - amount else if (monthHasPlan) 0L else null
                 SliceUi(
                     id = category.id,
                     name = category.name,
@@ -147,6 +162,8 @@ class CategoriesViewModel : ViewModel() {
                     totalText = show(amount),
                     colorHex = category.colorHex,
                     iconKey = category.iconKey,
+                    planText = left?.let { show(kotlin.math.abs(it)) },
+                    planOver = left != null && left < 0L,
                 )
             },
             expenseMinor = expense,
@@ -170,21 +187,27 @@ class CategoriesViewModel : ViewModel() {
         viewModelScope.launch { repository.reorderCategories(ids) }
     }
 
-    fun addCategory(name: String) {
-        if (name.isBlank()) return
+    fun addCategory(draft: CategoryEntity, childNames: List<String> = emptyList()) {
+        if (draft.name.isBlank()) return
         viewModelScope.launch {
-            val selected = mode.value
             val existing = repository.observeCategories().first()
-            val order = existing.count { it.parentId == null && it.type == selected }
-            repository.addCategory(
-                CategoryEntity(
-                    name = name.trim(),
-                    type = selected,
-                    iconKey = "tag",
-                    colorHex = Visuals.palette[order % Visuals.palette.size],
-                    sortOrder = order,
-                ),
+            val order = existing.count { it.parentId == null && it.type == draft.type }
+            val id = repository.addCategory(
+                draft.copy(name = draft.name.trim(), parentId = null, sortOrder = order),
             )
+            childNames.forEach { child ->
+                if (child.isBlank()) return@forEach
+                repository.addCategory(
+                    CategoryEntity(
+                        name = child.trim(),
+                        type = draft.type,
+                        parentId = id,
+                        iconKey = draft.iconKey,
+                        colorHex = draft.colorHex,
+                        currency = draft.currency,
+                    ),
+                )
+            }
         }
     }
 
@@ -438,10 +461,20 @@ fun CategoriesScreen(
         )
     }
     if (creating) {
-        NameDialog(tr(english, "Новая категория", "New category"), "", tr(english, "Создать", "Create"), { creating = false }) {
-            viewModel.addCategory(it)
-            creating = false
-        }
+        CategoryEditor(
+            category = CategoryEntity(name = "", type = state.mode),
+            children = emptyList(),
+            onBack = { creating = false },
+            onChange = {},
+            onCreate = { draft, childNames ->
+                viewModel.addCategory(draft, childNames)
+                creating = false
+            },
+            onAddChild = {},
+            onConvert = {},
+            onMerge = { _, _ -> },
+            onDelete = {},
+        )
     }
 }
 
@@ -465,6 +498,23 @@ private fun CategoryCell(
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Text(slice.name, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium)
+        if (slice.planText != null) {
+            val planColor = if (mode == CategoryType.EXPENSE) ExpenseRed else IncomeGreen
+            if (slice.planOver) {
+                Text(
+                    slice.planText,
+                    color = Color.White,
+                    style = MaterialTheme.typography.labelSmall,
+                    maxLines = 1,
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(planColor)
+                        .padding(horizontal = 6.dp, vertical = 1.dp),
+                )
+            } else {
+                Text(slice.planText, color = planColor, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+            }
+        }
         Box(
             Modifier.padding(vertical = 4.dp).size(48.dp).clip(CircleShape).background(Visuals.color(slice.colorHex)),
             contentAlignment = Alignment.Center,

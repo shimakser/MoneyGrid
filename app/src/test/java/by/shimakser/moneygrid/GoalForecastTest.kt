@@ -50,6 +50,20 @@ class GoalForecastTest {
     }
 
     @Test
+    fun shouldKeepParentIncomeOutOfItsSubcategories() {
+        // Given:
+        val totals = mapOf(1L to 300L, 2L to 100L, 3L to 150L)
+
+        // When:
+        val parent = AnalysisMath.directShare(totals, 1L, listOf(2L, 3L))
+        val child = AnalysisMath.directShare(totals, 2L, emptyList())
+
+        // Then:
+        assertEquals(50L, parent)
+        assertEquals(100L, child)
+    }
+
+    @Test
     fun shouldAverageOnlyMonthsThatHaveData() {
         // When:
         val average = AnalysisMath.average(listOf(10L, 0L, 20L), listOf(true, false, true))

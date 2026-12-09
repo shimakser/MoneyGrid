@@ -15,19 +15,12 @@ enum class MoneyFormatStyle {
 /** Display helpers. BYN is shown as "р.", matching the way the app is used. */
 object CurrencyFormat {
 
-    val choices: List<String> = listOf("BYN", "USD", "EUR", "RUB", "GEL")
+    val choices: List<String> = CurrencyCatalog.all.map { it.code }
 
     /** Updated by [by.shimakser.moneygrid.data.settings.SettingsStore] whenever settings change. */
     var activeStyle: MoneyFormatStyle = MoneyFormatStyle.SIGN_SYMBOL_AMOUNT
 
-    fun symbol(code: String): String = when (code) {
-        "BYN" -> "р."
-        "USD" -> "$"
-        "EUR" -> "€"
-        "RUB" -> "₽"
-        "GEL" -> "GEL"
-        else -> code
-    }
+    fun symbol(code: String): String = CurrencyCatalog.symbol(code)
 
     /** Grouped amount with the active sign/symbol order. */
     fun format(minor: Long, currency: String): String {

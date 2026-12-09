@@ -23,4 +23,14 @@ object AnalysisMath {
         if (count == 0) return null
         return sum / count
     }
+
+    /**
+     * Amount booked on [categoryId] itself.
+     * [childIds] are subtracted, so a parent column is whatever did not land on a subcategory.
+     */
+    fun directShare(totals: Map<Long, Long>, categoryId: Long, childIds: List<Long>): Long {
+        val rolled = totals[categoryId] ?: 0L
+        if (childIds.isEmpty()) return rolled
+        return (rolled - childIds.sumOf { totals[it] ?: 0L }).coerceAtLeast(0L)
+    }
 }

@@ -52,12 +52,14 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import by.shimakser.moneygrid.data.local.entity.GoalEntity
 import by.shimakser.moneygrid.data.model.AccountWithBalance
+import by.shimakser.moneygrid.data.model.CurrencyCatalog
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.GoalForecast
 import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.CurrencyPickerDialog
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
@@ -455,7 +457,9 @@ private fun GoalEditor(
                     targetDraft = target
                     editingTarget = true
                 }
-                EditorRow(Icons.Filled.Savings, tr(english, "Валюта", "Currency"), currency) { pickingCurrency = true }
+                EditorRow(Icons.Filled.Savings, tr(english, "Валюта", "Currency"), CurrencyCatalog.label(currency, english)) {
+                    pickingCurrency = true
+                }
                 SectionLabel(tr(english, "Счета", "Accounts"))
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
@@ -504,23 +508,15 @@ private fun GoalEditor(
         }
     }
     if (pickingCurrency) {
-        AlertDialog(
-            onDismissRequest = { pickingCurrency = false },
-            title = { Text(tr(english, "Валюта", "Currency")) },
-            text = {
-                Column {
-                    CurrencyFormat.choices.forEach { code ->
-                        TextButton(onClick = {
-                            currency = code
-                            pickingCurrency = false
-                        }, modifier = Modifier.fillMaxWidth()) {
-                            Text(code, modifier = Modifier.fillMaxWidth())
-                        }
-                    }
-                }
+        CurrencyPickerDialog(
+            english = english,
+            selected = currency,
+            title = tr(english, "Валюта", "Currency"),
+            onDismiss = { pickingCurrency = false },
+            onPick = {
+                currency = it
+                pickingCurrency = false
             },
-            confirmButton = {},
-            dismissButton = { TextButton(onClick = { pickingCurrency = false }) { Text(tr(english, "Отмена", "Cancel")) } },
         )
     }
     if (editingTarget) {

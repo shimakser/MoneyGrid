@@ -27,7 +27,7 @@ enum class TopLevelDestination(
         Operations -> tr(english, "Операции", "Transactions")
         Overview -> tr(english, "Обзор", "Overview")
         Budget -> tr(english, "Бюджет", "Budget")
-        Planning -> tr(english, "Планирование", "Planning")
+        Planning -> tr(english, "Цели", "Goals")
     }
 
     companion object {

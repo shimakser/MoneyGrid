@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material3.DrawerValue
@@ -39,6 +40,8 @@ import androidx.navigation.compose.rememberNavController
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.CurrencyPickerPage
+import by.shimakser.moneygrid.ui.components.CurrencyPickerScreen
 import by.shimakser.moneygrid.ui.components.EditCategoriesBar
 import by.shimakser.moneygrid.ui.components.MoneyGridTopBar
 import by.shimakser.moneygrid.ui.components.MonthPickerDialog
@@ -82,6 +85,7 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
     var showMonthPicker by rememberSaveable { mutableStateOf(false) }
     var createToken by rememberSaveable { mutableIntStateOf(0) }
     var planToken by rememberSaveable { mutableIntStateOf(0) }
+    var budgetToken by rememberSaveable { mutableIntStateOf(0) }
     var entry by remember { mutableStateOf<EntryRequest?>(null) }
     var showSearch by remember { mutableStateOf(false) }
     var showPicker by remember { mutableStateOf(false) }
@@ -90,11 +94,33 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
     var editingCategories by rememberSaveable { mutableStateOf(false) }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
-    val tabs = TopLevelDestination.entries.filter { settings.budgetEnabled || it != TopLevelDestination.Budget }
+    val tabs = TopLevelDestination.entries.filter { destination ->
+        when (destination) {
+            TopLevelDestination.Budget -> settings.budgetEnabled
+            TopLevelDestination.Planning -> settings.planningEnabled
+            else -> true
+        }
+    }
     LaunchedEffect(currentDestination) {
         if (currentDestination != TopLevelDestination.Categories) editingCategories = false
     }
     val startRoute = tabs.firstOrNull { it.route == settings.startScreen }?.route ?: TopLevelDestination.Accounts.route
+
+    if (!settings.currencyChosen) {
+        CurrencyPickerScreen(
+            english = english,
+            selected = "",
+            title = tr(english, "Валюта по умолчанию", "Default currency"),
+            initialPage = CurrencyPickerPage.OTHER,
+            onClose = null,
+            onPick = { code ->
+                ServiceLocator.settings.update { current ->
+                    current.copy(baseCurrency = code, currencyChosen = true, analysisSecondary = code)
+                }
+            },
+        )
+        return
+    }
 
     if (locked) {
         LockScreen(onUnlocked = { ServiceLocator.settings.markUnlocked() })
@@ -133,6 +159,7 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                 val onOperations = currentDestination == TopLevelDestination.Operations
                 val onCategories = currentDestination == TopLevelDestination.Categories
                 val onOverview = currentDestination == TopLevelDestination.Overview
+                val onBudget = currentDestination == TopLevelDestination.Budget
                 if (onCategories && editingCategories) {
                     EditCategoriesBar(english, onBack = { editingCategories = false })
                 } else {
@@ -149,11 +176,13 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                             onOperations -> Icons.Filled.Search
                             onCategories -> Icons.Outlined.Edit
                             onOverview -> null
+                            onBudget -> Icons.Filled.BarChart
                             else -> Icons.Filled.Add
                         },
                         trailingDescription = when {
                             onOperations -> tr(english, "Поиск", "Search")
                             onCategories -> tr(english, "Изменить категории", "Edit categories")
+                            onBudget -> tr(english, "Бюджет", "Budget")
                             else -> tr(english, "Добавить", "Add")
                         },
                         onMenuClick = { scope.launch { drawerState.open() } },
@@ -164,6 +193,7 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                                 TopLevelDestination.Planning -> planToken += 1
                                 TopLevelDestination.Categories -> editingCategories = true
                                 TopLevelDestination.Overview -> Unit
+                                TopLevelDestination.Budget -> budgetToken += 1
                                 else -> entry = EntryRequest()
                             }
                         },
@@ -249,7 +279,7 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                     OverviewScreen(month = month)
                 }
                 composable(TopLevelDestination.Budget.route) {
-                    BudgetScreen(month = month)
+                    BudgetScreen(month = month, planToken = budgetToken)
                 }
                 composable(TopLevelDestination.Planning.route) {
                     PlanningScreen(month = month, createToken = planToken)

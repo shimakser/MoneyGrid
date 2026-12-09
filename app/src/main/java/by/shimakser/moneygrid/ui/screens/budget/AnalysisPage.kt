@@ -1,19 +1,26 @@
 package by.shimakser.moneygrid.ui.screens.budget
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -30,6 +37,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import by.shimakser.moneygrid.data.local.entity.CategoryEntity
 import by.shimakser.moneygrid.data.local.entity.ExchangeRateEntity
 import by.shimakser.moneygrid.data.local.entity.MonthRateEntity
+import by.shimakser.moneygrid.data.model.AccountType
 import by.shimakser.moneygrid.data.model.AccountWithBalance
 import by.shimakser.moneygrid.data.model.AnalysisMath
 import by.shimakser.moneygrid.data.model.CategoryType
@@ -37,15 +45,16 @@ import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Ledger
 import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Period
+import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.tr
+import by.shimakser.moneygrid.ui.components.CurrencyPickerDialog
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 import java.time.YearMonth
 
 private val MONTH_NAMES = listOf(
@@ -74,16 +83,10 @@ data class FlowRowUi(
     val summary: Boolean = false,
 )
 
-data class HistoryRowUi(
+data class ValueRowUi(
     val label: String,
-    val before: String,
-    val after: String,
-    val plus: String,
-)
-
-data class HistoryBlockUi(
-    val title: String,
-    val rows: List<HistoryRowUi>,
+    val cells: List<String>,
+    val summary: Boolean = false,
 )
 
 data class AnalysisUiState(
@@ -94,9 +97,13 @@ data class AnalysisUiState(
     val expenseAvg: MatrixRowUi = MatrixRowUi("", null, "", "", "", emptyList()),
     val flowRows: List<FlowRowUi> = emptyList(),
     val flowSum: FlowRowUi = FlowRowUi("", "", "", ""),
-    val averageIncome: List<Pair<String, String>> = emptyList(),
-    val averageLeft: String = "—",
-    val histories: List<HistoryBlockUi> = emptyList(),
+    val incomeHeaders: List<String> = emptyList(),
+    val incomeRows: List<ValueRowUi> = emptyList(),
+    val averageIncome: List<ValueRowUi> = emptyList(),
+    val averageLeft: List<String> = emptyList(),
+    val historyRows: List<ValueRowUi> = emptyList(),
+    val currencyPrimary: String = "USD",
+    val currencySecondary: String = "BYN",
 )
 
 class AnalysisViewModel : ViewModel() {
@@ -111,16 +118,28 @@ class AnalysisViewModel : ViewModel() {
             combine(repository.observeMonthRates(), repository.observeRates()) { monthRates, exchange ->
                 monthRates to exchange
             },
-            repository.observeGoals(),
-        ) { accounts, txs, categories, ratePair, goals ->
-            YearSlice(accounts, txs, categories, ratePair.first, ratePair.second, goals)
+        ) { accounts, txs, categories, ratePair ->
+            YearSlice(accounts, txs, categories, ratePair.first, ratePair.second)
         },
-        repository.observeGoalLinks(),
         month,
         ServiceLocator.settings.settings,
-    ) { slice, links, period, settings ->
-        buildAnalysis(slice, links, period, settings.monthStartDay, settings.english)
+    ) { slice, period, settings ->
+        val secondary = settings.analysisSecondary.ifBlank { settings.baseCurrency }
+        buildAnalysis(
+            slice,
+            period,
+            settings.monthStartDay,
+            settings.english,
+            settings.analysisPrimary.ifBlank { "USD" },
+            secondary,
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalysisUiState())
+
+    fun setAnalysisCurrency(primary: Boolean, code: String) {
+        ServiceLocator.settings.update { current ->
+            if (primary) current.copy(analysisPrimary = code) else current.copy(analysisSecondary = code)
+        }
+    }
 
     fun setMonth(value: YearMonth) {
         month.value = value
@@ -138,7 +157,6 @@ private data class YearSlice(
     val categories: List<CategoryEntity>,
     val rates: List<MonthRateEntity>,
     val exchange: List<ExchangeRateEntity>,
-    val goals: List<by.shimakser.moneygrid.data.local.entity.GoalEntity>,
 )
 
 private data class MonthBucket(
@@ -152,15 +170,17 @@ private data class MonthBucket(
 
 private fun buildAnalysis(
     slice: YearSlice,
-    links: List<by.shimakser.moneygrid.data.local.entity.GoalAccountEntity>,
     period: YearMonth,
     monthStart: Int,
     english: Boolean,
+    primaryCurrency: String,
+    secondaryCurrency: String,
 ): AnalysisUiState {
     val parents = slice.categories
         .filter { it.parentId == null && it.type == CategoryType.EXPENSE }
         .sortedBy { it.sortOrder }
-    val incomeLines = incomeLines(slice.categories)
+    val incomeColumns = incomeColumns(slice.categories)
+    val currencies = listOf(primaryCurrency, secondaryCurrency)
     val months = (1..12).map { YearMonth.of(period.year, it) }
     val buckets = months.map { month ->
         val key = Period.key(month)
@@ -231,21 +251,97 @@ private fun buildAnalysis(
             )
         },
         flowSum = flowSum(usdIncomes, usdExpenses, english),
-        averageIncome = incomeLines.map { category ->
-            val values = buckets.map { AnalysisMath.usdMinor(it.incomeByCategory[category.id] ?: 0L, it.rate) }
-            val active = incomeActive.zip(values) { hasIncome, usd -> hasIncome && usd != null }
-            category.name to moneyOrDash(AnalysisMath.average(values.map { it ?: 0L }, active), "USD")
+        incomeHeaders = incomeColumns.map { it.name },
+        incomeRows = incomeTable(
+            buckets, incomeColumns, slice.categories, primaryCurrency, slice.exchange, period.year, english,
+        ),
+        averageIncome = incomeColumns.map { category ->
+            ValueRowUi(
+                label = category.name,
+                cells = currencies.map { currency ->
+                    val values = buckets.map { bucket ->
+                        renderMinor(directIncome(bucket, category, slice.categories), currency, bucket.rate, slice.exchange)
+                    }
+                    val active = incomeActive.zip(values) { hasIncome, value -> hasIncome && value != null }
+                    moneyOrDash(AnalysisMath.average(values.map { it ?: 0L }, active), currency)
+                },
+            )
         },
-        averageLeft = averageLeft(usdIncomes, usdExpenses, incomeActive, expenseActive),
-        histories = histories(slice, links, months, monthStart, english),
+        averageLeft = currencies.map { currency ->
+            averageRemainder(buckets, incomeActive, expenseActive, currency, slice.exchange)
+        },
+        historyRows = savingsHistory(slice, months, monthStart, currencies, english),
+        currencyPrimary = primaryCurrency,
+        currencySecondary = secondaryCurrency,
     )
 }
 
-private fun incomeLines(categories: List<CategoryEntity>): List<CategoryEntity> {
+private fun incomeColumns(categories: List<CategoryEntity>): List<CategoryEntity> {
     val income = categories.filter { it.type == CategoryType.INCOME }
-    return income
-        .filter { category -> category.parentId != null || income.none { it.parentId == category.id } }
-        .sortedBy { it.sortOrder }
+    val parents = income.filter { it.parentId == null }.sortedBy { it.sortOrder }
+    return parents.flatMap { parent ->
+        val children = income.filter { it.parentId == parent.id }.sortedBy { it.sortOrder }
+        listOf(parent) + children
+    }
+}
+
+/** Amount booked on this category itself. A parent does not include its subcategories. */
+private fun directIncome(bucket: MonthBucket, category: CategoryEntity, categories: List<CategoryEntity>): Long {
+    val children = if (category.parentId != null) emptyList() else categories.filter { it.parentId == category.id }.map { it.id }
+    return AnalysisMath.directShare(bucket.incomeByCategory, category.id, children)
+}
+
+private fun incomeTable(
+    buckets: List<MonthBucket>,
+    columns: List<CategoryEntity>,
+    categories: List<CategoryEntity>,
+    currency: String,
+    exchange: List<ExchangeRateEntity>,
+    year: Int,
+    english: Boolean,
+): List<ValueRowUi> {
+    val months = buckets.map { bucket ->
+        ValueRowUi(
+            label = monthLabel(bucket.month, english),
+            cells = columns.map { category ->
+                val minor = renderMinor(directIncome(bucket, category, categories), currency, bucket.rate, exchange)
+                moneyOrDash(minor, currency)
+            },
+        )
+    }
+    val sum = ValueRowUi(
+        label = year.toString(),
+        cells = columns.map { category ->
+            val values = buckets.map { bucket ->
+                renderMinor(directIncome(bucket, category, categories), currency, bucket.rate, exchange)
+            }
+            moneyOrDash(sumKnown(values), currency)
+        },
+        summary = true,
+    )
+    return months + sum
+}
+
+/**
+ * BYN is the ledger amount. USD uses the manual month rate. Any other currency
+ * uses the stored exchange rate and is blank when that rate is missing.
+ * A zero amount stays zero even without a rate.
+ */
+private fun renderMinor(
+    bynMinor: Long,
+    currency: String,
+    usdRate: Double?,
+    exchange: List<ExchangeRateEntity>,
+): Long? {
+    if (bynMinor == 0L) return 0L
+    if (currency == Money.BASE_CURRENCY) return bynMinor
+    if (currency == "USD") return AnalysisMath.usdMinor(bynMinor, usdRate)
+    val known = exchange.any { rate ->
+        (rate.baseCurrency == Money.BASE_CURRENCY && rate.quoteCurrency == currency) ||
+            (rate.quoteCurrency == Money.BASE_CURRENCY && rate.baseCurrency == currency)
+    }
+    if (!known) return null
+    return Rates.fromBase(bynMinor, currency, exchange)
 }
 
 private fun sumKnown(values: List<Long?>): Long? {
@@ -261,54 +357,74 @@ private fun flowSum(incomes: List<Long?>, expenses: List<Long?>, english: Boolea
     return FlowRowUi(tr(english, "сумма", "sum"), moneyOrDash(income, "USD"), moneyOrDash(expense, "USD"), moneyOrDash(left, "USD"), summary = true)
 }
 
-private fun averageLeft(
-    incomes: List<Long?>,
-    expenses: List<Long?>,
+private fun averageRemainder(
+    buckets: List<MonthBucket>,
     incomeActive: List<Boolean>,
     expenseActive: List<Boolean>,
+    currency: String,
+    exchange: List<ExchangeRateEntity>,
 ): String {
-    val left = incomes.zip(expenses) { income, expense ->
+    val left = buckets.map { bucket ->
+        val income = renderMinor(bucket.incomeByn, currency, bucket.rate, exchange)
+        val expense = renderMinor(bucket.expenseByn, currency, bucket.rate, exchange)
         if (income == null || expense == null) null else income - expense
     }
     val active = incomeActive.zip(expenseActive) { income, expense -> income || expense }
         .zip(left) { busy, value -> busy && value != null }
-    return moneyOrDash(AnalysisMath.average(left.map { it ?: 0L }, active), "USD")
+    return moneyOrDash(AnalysisMath.average(left.map { it ?: 0L }, active), currency)
 }
 
-private fun histories(
+private fun savingsHistory(
     slice: YearSlice,
-    links: List<by.shimakser.moneygrid.data.local.entity.GoalAccountEntity>,
     months: List<YearMonth>,
     monthStart: Int,
+    currencies: List<String>,
     english: Boolean,
-): List<HistoryBlockUi> {
-    val today = YearMonth.now()
-    val todayDay = LocalDate.now().toEpochDay()
-    return slice.goals.map { goal ->
-        val accountIds = links.filter { it.goalId == goal.id }.map { it.accountId }
-        val blocks = accountIds.mapNotNull { accountId ->
-            val item = slice.accounts.firstOrNull { it.account.id == accountId } ?: return@mapNotNull null
-            HistoryBlockUi(
-                title = "${goal.name} · ${item.account.name}",
-                rows = months.map { month ->
-                    val range = Period.days(month, monthStart)
-                    val before = Ledger.balanceThrough(item.account.initialBalanceMinor, accountId, slice.txs, range.first - 1)
-                    val after = when {
-                        month.isAfter(today) -> null
-                        month == today -> Ledger.balanceThrough(item.account.initialBalanceMinor, accountId, slice.txs, todayDay)
-                        else -> Ledger.balanceThrough(item.account.initialBalanceMinor, accountId, slice.txs, range.last)
-                    }
-                    HistoryRowUi(
-                        label = monthLabel(month, english),
-                        before = if (month.isAfter(today)) "—" else CurrencyFormat.format(before, item.account.currency),
-                        after = if (after == null) "—" else CurrencyFormat.format(after, item.account.currency),
-                        plus = if (after == null) "0" else CurrencyFormat.format(after - before, item.account.currency),
-                    )
-                },
-            )
+): List<ValueRowUi> {
+    fun deposits(month: YearMonth): Long = savingsInflowBase(slice, month, monthStart)
+    fun rate(month: YearMonth): Double? =
+        slice.rates.firstOrNull { it.periodKey == Period.key(month) && it.currency == "USD" }?.bynPerUnit
+    val rows = months.map { month ->
+        ValueRowUi(
+            label = monthLabel(month, english),
+            cells = currencies.map { currency ->
+                moneyOrDash(renderMinor(deposits(month), currency, rate(month), slice.exchange), currency)
+            },
+        )
+    }
+    val sum = ValueRowUi(
+        label = tr(english, "сумма", "sum"),
+        cells = currencies.map { currency ->
+            val values = months.map { month -> renderMinor(deposits(month), currency, rate(month), slice.exchange) }
+            moneyOrDash(sumKnown(values), currency)
+        },
+        summary = true,
+    )
+    return rows + sum
+}
+
+/** Income credited to a savings account plus transfers into it, in BYN minor units. */
+private fun savingsInflowBase(slice: YearSlice, month: YearMonth, monthStart: Int): Long {
+    val ids = slice.accounts
+        .filter { !it.account.archived && it.account.type == AccountType.SAVINGS }
+        .map { it.account.id }
+        .toSet()
+    if (ids.isEmpty()) return 0L
+    var sum = 0L
+    for (tx in slice.txs) {
+        if (!Ledger.inMonth(tx, month, monthStart)) continue
+        when (tx.type) {
+            TransactionType.INCOME -> if (tx.accountId in ids) sum += Ledger.baseMagnitude(tx, slice.exchange)
+            TransactionType.TRANSFER -> {
+                val target = tx.toAccountId
+                if (target != null && target in ids) {
+                    sum += Rates.toBase(tx.amount2Minor ?: tx.amountMinor, tx.currency2 ?: tx.currency, slice.exchange)
+                }
+            }
+            TransactionType.EXPENSE -> Unit
         }
-        blocks
-    }.flatten()
+    }
+    return sum
 }
 
 private fun monthLabel(month: YearMonth, english: Boolean): String {
@@ -335,49 +451,75 @@ fun AnalysisScreen(
     val state by viewModel.uiState.collectAsState()
     val english = ServiceLocator.settings.settings.collectAsState().value.english
     var rateKey by remember { mutableStateOf<Int?>(null) }
+    var currencySlot by remember { mutableStateOf<Boolean?>(null) }
     LaunchedEffect(month) { viewModel.setMonth(month) }
+    val currentKey = Period.key(month)
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
-        SectionTitle(tr(english, "Расходы ${state.year}", "Expenses ${state.year}"))
-        Text(
-            tr(english, "Курс — сколько BYN за 1 USD. Нажмите, чтобы изменить.", "Rate is BYN per 1 USD. Tap to change."),
-            modifier = Modifier.padding(horizontal = 16.dp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.bodySmall,
-        )
-        Matrix(
-            headers = listOf(
-                tr(english, "Месяц", "Month"),
-                tr(english, "Курс $", "Rate $"),
-                tr(english, "Расход $", "Expense $"),
-                tr(english, "Расход BYN", "Expense BYN"),
-            ) + state.categories,
-            rows = state.expenseRows + state.expenseSum + state.expenseAvg,
-            onRate = { rateKey = it },
-        )
-        SectionTitle(tr(english, "Доходы, расходы, остаток", "Income, expenses, remainder"))
-        FlowTable(state.flowRows + state.flowSum, english)
-        SectionTitle(tr(english, "Средний доход, $", "Average income, $"))
-        state.averageIncome.forEach { (name, amount) ->
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
-                Text(name, modifier = Modifier.weight(1f))
-                Text(amount, fontWeight = FontWeight.Medium)
-            }
-        }
-        Row(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-            Text(tr(english, "Средний остаток", "Average remainder"), modifier = Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
-            Text(state.averageLeft, fontWeight = FontWeight.SemiBold)
-        }
-        SectionTitle(tr(english, "История", "History"))
-        if (state.histories.isEmpty()) {
-            Text(
-                tr(english, "Появится, когда у цели будет хотя бы один счёт.", "Shows up once a goal has an account."),
-                modifier = Modifier.padding(horizontal = 16.dp),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
+        AnalysisCard(
+            title = tr(english, "Расходы ${state.year}", "Expenses ${state.year}"),
+            caption = tr(english, "Курс — сколько BYN за 1 USD. Нажмите, чтобы изменить.", "Rate is BYN per 1 USD. Tap to change."),
+        ) {
+            Matrix(
+                headers = listOf(
+                    tr(english, "Месяц", "Month"),
+                    tr(english, "Курс $", "Rate $"),
+                    tr(english, "Расход $", "Expense $"),
+                    tr(english, "Расход BYN", "Expense BYN"),
+                ) + state.categories,
+                rows = state.expenseRows + state.expenseSum + state.expenseAvg,
+                currentKey = currentKey,
+                onRate = { rateKey = it },
             )
         }
-        state.histories.forEach { block ->
-            Text(block.title, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), fontWeight = FontWeight.Medium)
-            HistoryTable(block.rows, english)
+        AnalysisCard(title = tr(english, "Доходы, расходы, остаток", "Income, expenses, remainder")) {
+            FlowTable(state.flowRows + state.flowSum, english)
+        }
+        AnalysisCard(
+            title = tr(english, "Доход, ${state.currencyPrimary}", "Income, ${state.currencyPrimary}"),
+            caption = tr(
+                english,
+                "Колонка категории — только то, что записано на неё саму, без подкатегорий.",
+                "A category column is only what was booked on it, without its subcategories.",
+            ),
+        ) {
+            if (state.incomeHeaders.isEmpty()) {
+                Text(
+                    tr(english, "Нет категорий дохода.", "No income categories."),
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                ValueTable(
+                    headers = listOf(tr(english, "Месяц", "Month")) + state.incomeHeaders,
+                    rows = state.incomeRows,
+                )
+            }
+        }
+        AnalysisCard(
+            title = tr(english, "Средний доход", "Average income"),
+            caption = tr(english, "Нажмите валюту, чтобы заменить её.", "Tap a currency to change it."),
+        ) {
+            ValueTable(
+                headers = listOf(""),
+                rows = state.averageIncome + ValueRowUi(
+                    label = tr(english, "Средний остаток", "Average remainder"),
+                    cells = state.averageLeft,
+                    summary = true,
+                ),
+                currencyHeaders = listOf(state.currencyPrimary, state.currencySecondary),
+                onCurrency = { currencySlot = it },
+            )
+        }
+        AnalysisCard(
+            title = tr(english, "История", "History"),
+            caption = tr(english, "Пополнения всех сберегательных счетов за месяц.", "Top-ups of every savings account in the month."),
+        ) {
+            ValueTable(
+                headers = listOf(tr(english, "Месяц", "Month")),
+                rows = state.historyRows,
+                currencyHeaders = listOf(state.currencyPrimary, state.currencySecondary),
+                onCurrency = { currencySlot = it },
+            )
         }
     }
     val key = rateKey
@@ -392,23 +534,75 @@ fun AnalysisScreen(
             },
         )
     }
+    val slot = currencySlot
+    if (slot != null) {
+        CurrencyPickerDialog(
+            english = english,
+            selected = if (slot) state.currencyPrimary else state.currencySecondary,
+            title = tr(english, "Валюта", "Currency"),
+            onDismiss = { currencySlot = null },
+            onPick = { code ->
+                viewModel.setAnalysisCurrency(slot, code)
+                currencySlot = null
+            },
+        )
+    }
 }
 
 @Composable
-private fun SectionTitle(text: String) {
-    Text(text, modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
+private fun AnalysisCard(title: String, caption: String? = null, content: @Composable () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 6.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .padding(bottom = 8.dp),
+    ) {
+        Text(
+            title,
+            modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 4.dp),
+            style = MaterialTheme.typography.titleMedium,
+            fontWeight = FontWeight.SemiBold,
+        )
+        if (caption != null) {
+            Text(
+                caption,
+                modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                style = MaterialTheme.typography.bodySmall,
+            )
+        }
+        content()
+    }
 }
 
 @Composable
-private fun Matrix(headers: List<String>, rows: List<MatrixRowUi>, onRate: (Int) -> Unit) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-        Column {
-            Row {
+private fun Matrix(headers: List<String>, rows: List<MatrixRowUi>, currentKey: Int, onRate: (Int) -> Unit) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
+            Row(Modifier.background(MaterialTheme.colorScheme.surface)) {
                 headers.forEach { Cell(it, header = true) }
             }
+            HorizontalDivider()
+            var summaryOpen = false
             rows.forEach { row ->
-                Row {
-                    Cell(row.label, header = row.periodKey == null)
+                val summary = row.periodKey == null
+                if (summary && !summaryOpen) {
+                    summaryOpen = true
+                    HorizontalDivider()
+                }
+                val tint = when {
+                    summary -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                    row.periodKey == currentKey -> MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                    else -> Color.Transparent
+                }
+                Row(Modifier.background(tint)) {
+                    Cell(row.label, header = summary)
                     if (row.periodKey == null) Cell(row.rate) else Cell(row.rate, onClick = { onRate(row.periodKey) })
                     Cell(row.usd)
                     Cell(row.byn)
@@ -421,44 +615,78 @@ private fun Matrix(headers: List<String>, rows: List<MatrixRowUi>, onRate: (Int)
 
 @Composable
 private fun FlowTable(rows: List<FlowRowUi>, english: Boolean) {
-    Column(Modifier.padding(horizontal = 16.dp)) {
-        Row {
-            Cell(tr(english, "Месяц", "Month"), header = true, wide = false)
-            Cell(tr(english, "Доходы $", "Income $"), header = true, wide = false)
-            Cell(tr(english, "Расходы $", "Expenses $"), header = true, wide = false)
-            Cell(tr(english, "Остаток $", "Remainder $"), header = true, wide = false)
+    Column(Modifier.padding(horizontal = 12.dp, vertical = 4.dp)) {
+        Row(Modifier.fillMaxWidth()) {
+            FlowCell(tr(english, "Месяц", "Month"), header = true)
+            FlowCell(tr(english, "Доходы $", "Income $"), header = true)
+            FlowCell(tr(english, "Расходы $", "Expenses $"), header = true)
+            FlowCell(tr(english, "Остаток $", "Remainder $"), header = true)
         }
+        HorizontalDivider()
         rows.forEach { row ->
-            Row {
-                Cell(row.label, header = row.summary, wide = false)
-                Cell(row.income, wide = false)
-                Cell(row.expense, wide = false)
-                Cell(row.left, wide = false)
+            if (row.summary) HorizontalDivider()
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(if (row.summary) MaterialTheme.colorScheme.surface.copy(alpha = 0.55f) else Color.Transparent),
+            ) {
+                FlowCell(row.label, emphasize = row.summary)
+                FlowCell(row.income, emphasize = row.summary)
+                FlowCell(row.expense, emphasize = row.summary)
+                FlowCell(row.left, emphasize = row.summary)
             }
         }
     }
 }
 
 @Composable
-private fun HistoryTable(rows: List<HistoryRowUi>, english: Boolean) {
-    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp)) {
-        Column {
+private fun ValueTable(
+    headers: List<String>,
+    rows: List<ValueRowUi>,
+    currencyHeaders: List<String> = emptyList(),
+    onCurrency: ((Boolean) -> Unit)? = null,
+) {
+    Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 4.dp)) {
+        Column(
+            Modifier
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surface),
+        ) {
             Row {
-                Cell(tr(english, "Месяц", "Month"), header = true)
-                Cell(tr(english, "Было", "Before"), header = true)
-                Cell(tr(english, "Стало", "After"), header = true)
-                Cell("plus", header = true)
+                headers.forEach { Cell(it, header = true) }
+                currencyHeaders.forEachIndexed { index, code ->
+                    Cell(code, header = true, onClick = { onCurrency?.invoke(index == 0) })
+                }
             }
+            HorizontalDivider()
+            var summaryOpen = false
             rows.forEach { row ->
-                Row {
-                    Cell(row.label)
-                    Cell(row.before)
-                    Cell(row.after)
-                    Cell(row.plus)
+                if (row.summary && !summaryOpen) {
+                    summaryOpen = true
+                    HorizontalDivider()
+                }
+                Row(
+                    Modifier.background(
+                        if (row.summary) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f) else Color.Transparent,
+                    ),
+                ) {
+                    Cell(row.label, header = row.summary)
+                    row.cells.forEach { Cell(it, header = row.summary) }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun RowScope.FlowCell(text: String, header: Boolean = false, emphasize: Boolean = false) {
+    Text(
+        text = text,
+        modifier = Modifier.weight(1f).padding(horizontal = 4.dp, vertical = 7.dp),
+        fontWeight = if (header || emphasize) FontWeight.SemiBold else FontWeight.Normal,
+        color = if (header) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
+        style = MaterialTheme.typography.bodySmall,
+    )
 }
 
 @Composable
@@ -468,9 +696,13 @@ private fun Cell(text: String, header: Boolean = false, wide: Boolean = true, on
         modifier = Modifier
             .width(if (wide) 108.dp else 96.dp)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(4.dp),
+            .padding(horizontal = 6.dp, vertical = 7.dp),
         fontWeight = if (header) FontWeight.SemiBold else FontWeight.Normal,
-        color = if (onClick != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+        color = when {
+            onClick != null -> MaterialTheme.colorScheme.primary
+            header -> MaterialTheme.colorScheme.onSurfaceVariant
+            else -> MaterialTheme.colorScheme.onSurface
+        },
         style = MaterialTheme.typography.bodySmall,
     )
 }

@@ -56,12 +56,14 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import by.shimakser.moneygrid.data.model.AccountType
+import by.shimakser.moneygrid.data.model.CurrencyCatalog
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.Visuals
 import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.components.AmountDialog
+import by.shimakser.moneygrid.ui.components.CurrencyPickerDialog
 import by.shimakser.moneygrid.ui.components.IconColorPicker
 import by.shimakser.moneygrid.ui.entry.AmountExpression
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
@@ -263,7 +265,7 @@ private fun AccountForm(
                         InfoRow(
                             icon = Icons.Filled.AccountBalance,
                             title = tr(english, "Валюта счёта", "Account currency"),
-                            value = currencyLabel(currency, english),
+                            value = CurrencyCatalog.label(currency, english),
                             onClick = { if (seed.id == null) pickingCurrency = true },
                         )
                         InfoRow(
@@ -326,10 +328,16 @@ private fun AccountForm(
         }
     }
     if (pickingCurrency) {
-        CurrencyDialog(english, currency, { pickingCurrency = false }) {
-            currency = it
-            pickingCurrency = false
-        }
+        CurrencyPickerDialog(
+            english = english,
+            selected = currency,
+            title = tr(english, "Валюта счёта", "Account currency"),
+            onDismiss = { pickingCurrency = false },
+            onPick = {
+                currency = it
+                pickingCurrency = false
+            },
+        )
     }
     if (editingNote) {
         NoteDialog(english, note, { editingNote = false }) {
@@ -426,26 +434,6 @@ private fun NoteDialog(english: Boolean, initial: String, onDismiss: () -> Unit,
 }
 
 @Composable
-private fun CurrencyDialog(english: Boolean, selected: String, onDismiss: () -> Unit, onPick: (String) -> Unit) {
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(tr(english, "Валюта счёта", "Account currency")) },
-        text = {
-            Column {
-                CurrencyFormat.choices.forEach { code ->
-                    Text(
-                        currencyLabel(code, english),
-                        modifier = Modifier.fillMaxWidth().clickable { onPick(code) }.padding(vertical = 10.dp),
-                        color = if (code == selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                    )
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(tr(english, "Закрыть", "Close")) } },
-    )
-}
-
-@Composable
 private fun TypeDialog(english: Boolean, onDismiss: () -> Unit, onPick: (AccountType) -> Unit) {
     androidx.compose.material3.AlertDialog(
         onDismissRequest = onDismiss,
@@ -482,18 +470,6 @@ private fun amountTitle(target: String, english: Boolean): String = when (target
     "debt" -> tr(english, "Общий долг", "Total debt")
     "goal" -> tr(english, "Цель", "Goal")
     else -> tr(english, "Баланс счёта", "Account balance")
-}
-
-private fun currencyLabel(code: String, english: Boolean): String {
-    val name = when (code) {
-        "BYN" -> tr(english, "Белорусский рубль", "Belarusian rouble")
-        "USD" -> tr(english, "Доллар США", "US dollar")
-        "EUR" -> tr(english, "Евро", "Euro")
-        "RUB" -> tr(english, "Российский рубль", "Russian rouble")
-        "GEL" -> tr(english, "Лари", "Lari")
-        else -> code
-    }
-    return "$name – ${CurrencyFormat.symbol(code)}"
 }
 
 private fun blankDraft(type: AccountType, sortOrder: Int) = AccountDraft(
