@@ -49,6 +49,7 @@ import by.shimakser.moneygrid.data.model.CategoryType
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Ledger
 import by.shimakser.moneygrid.data.model.Period
+import by.shimakser.moneygrid.data.model.SpanKind
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.data.settings.AppSettings
 import by.shimakser.moneygrid.di.ServiceLocator
@@ -92,6 +93,7 @@ data class OverviewUiState(
     val dayText: String = "р. 0.00",
     val weekText: String = "р. 0.00",
     val monthText: String = "р. 0.00",
+    val periodTitle: String = "Month",
     val shares: List<ShareUi> = emptyList(),
     val english: Boolean = false,
 )
@@ -99,22 +101,25 @@ data class OverviewUiState(
 class OverviewViewModel : ViewModel() {
     private val repository = ServiceLocator.repository
     private val month = MutableStateFlow(YearMonth.now())
+    private val window = MutableStateFlow<LongRange?>(Period.days(YearMonth.now()))
+    private val kind = MutableStateFlow(SpanKind.MONTH)
     private val mode = MutableStateFlow(TransactionType.EXPENSE)
 
     val uiState: StateFlow<OverviewUiState> = combine(
         repository.observeTransactions(),
         repository.observeCategories(),
         repository.observeRates(),
-        combine(month, mode, ServiceLocator.settings.settings) { period, selected, settings ->
-            Triple(period, selected, settings)
+        combine(month, window, kind, mode, ServiceLocator.settings.settings) { period, selectedWindow, selectedKind, selected, settings ->
+            OverviewQuery(period, selectedWindow, selectedKind, selected, settings)
         },
     ) { txs, categories, rates, extra ->
-        val (period, selected, settings) = extra
-        buildOverview(txs, categories, rates, period, selected, settings)
+        buildOverview(txs, categories, rates, extra)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OverviewUiState())
 
-    fun setMonth(value: YearMonth) {
+    fun setPeriod(value: YearMonth, selectedWindow: LongRange?, selectedKind: SpanKind) {
         month.value = value
+        window.value = selectedWindow
+        kind.value = selectedKind
     }
 
     fun select(type: TransactionType) {
@@ -124,27 +129,36 @@ class OverviewViewModel : ViewModel() {
     }
 }
 
+private data class OverviewQuery(
+    val month: YearMonth,
+    val window: LongRange?,
+    val kind: SpanKind,
+    val selected: TransactionType,
+    val settings: AppSettings,
+)
+
 private fun buildOverview(
     txs: List<TransactionEntity>,
     categories: List<CategoryEntity>,
     rates: List<ExchangeRateEntity>,
-    period: YearMonth,
-    selected: TransactionType,
-    settings: AppSettings,
+    query: OverviewQuery,
 ): OverviewUiState {
-    val start = settings.monthStartDay
+    val settings = query.settings
+    val selected = query.selected
     val currency = settings.baseCurrency
     fun show(minor: Long) = CurrencyFormat.format(minor, currency)
-    val expense = Ledger.total(txs, period, TransactionType.EXPENSE, rates, start)
-    val income = Ledger.total(txs, period, TransactionType.INCOME, rates, start)
+    val expense = Ledger.total(txs, query.window, TransactionType.EXPENSE, rates)
+    val income = Ledger.total(txs, query.window, TransactionType.INCOME, rates)
     val total = if (selected == TransactionType.INCOME) income else expense
-    val range = Period.days(period, start)
-    val dates = (range.first..range.last).map { LocalDate.ofEpochDay(it) }
-    val dayCount = dates.size.coerceAtLeast(1)
+    val bounds = chartBounds(txs, query.window)
+    val monthly = query.kind == SpanKind.YEAR || query.kind == SpanKind.ALL ||
+        (bounds.last - bounds.first + 1) > 45
+    val dates = if (monthly) emptyList() else (bounds.first..bounds.last).map { LocalDate.ofEpochDay(it) }
+    val dayCount = (bounds.last - bounds.first + 1).toInt().coerceAtLeast(1)
     val dayAverage = OverviewMath.dayAverageMinor(total, dayCount)
     val weekAverage = OverviewMath.weekAverageMinor(total, dayCount)
     val categoryType = if (selected == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
-    val byParent = Ledger.totalsByCategory(txs, categories, period, selected, rates, start)
+    val byParent = Ledger.totalsByCategory(txs, categories, query.window, selected, rates)
     val byId = categories.associateBy { it.id }
     val ranked = categories
         .filter { it.parentId == null && it.type == categoryType }
@@ -178,23 +192,31 @@ private fun buildOverview(
     }
     val dayAmounts = HashMap<Long, MutableMap<Long, Long>>()
     for (tx in txs) {
-        if (tx.type != selected || tx.dateEpochDay !in range) continue
+        if (tx.type != selected || !Ledger.inWindow(tx, query.window)) continue
         val categoryId = tx.categoryId ?: continue
         val category = byId[categoryId] ?: continue
         val parentId = category.parentId ?: categoryId
         val bucket = dayAmounts.getOrPut(tx.dateEpochDay) { HashMap() }
         bucket[parentId] = (bucket[parentId] ?: 0L) + Ledger.baseMagnitude(tx, rates)
     }
-    val weekStart = if (settings.weekStartsOnSunday) DayOfWeek.SUNDAY else DayOfWeek.MONDAY
-    val labels = OverviewMath.axisLabels(dates, weekStart) { date ->
-        UiDates.monthShort(YearMonth.from(date), settings.english).lowercase(Locale.US)
-    }
-    val days = dates.mapIndexed { index, date ->
-        val parts = dayAmounts[date.toEpochDay()].orEmpty()
-            .entries
-            .sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenBy { it.key })
-            .map { (id, amount) -> BarPartUi(byId[id]?.colorHex ?: MoreGray, amount) }
-        DayBarUi(parts, labels[index])
+    val days = if (monthly) {
+        monthBuckets(bounds).map { month ->
+            val parts = HashMap<Long, Long>()
+            dayAmounts.forEach { (epoch, amounts) ->
+                if (YearMonth.from(LocalDate.ofEpochDay(epoch)) == month) {
+                    amounts.forEach { (id, amount) -> parts[id] = (parts[id] ?: 0L) + amount }
+                }
+            }
+            DayBarUi(barParts(parts, byId), UiDates.monthShort(month, settings.english))
+        }
+    } else {
+        val weekStart = if (settings.weekStartsOnSunday) DayOfWeek.SUNDAY else DayOfWeek.MONDAY
+        val labels = OverviewMath.axisLabels(dates, weekStart) { date ->
+            UiDates.monthShort(YearMonth.from(date), settings.english).lowercase(Locale.US)
+        }
+        dates.mapIndexed { index, date ->
+            DayBarUi(barParts(dayAmounts[date.toEpochDay()].orEmpty(), byId), labels[index])
+        }
     }
     val axis = OverviewMath.niceAxis(days.maxOfOrNull { day -> day.parts.sumOf { it.amount } } ?: 0L)
     return OverviewUiState(
@@ -208,19 +230,55 @@ private fun buildOverview(
         dayText = show(dayAverage),
         weekText = show(weekAverage),
         monthText = show(total),
+        periodTitle = when (query.kind) {
+            SpanKind.DAY -> tr(settings.english, "День", "Day")
+            SpanKind.WEEK -> tr(settings.english, "Неделя", "Week")
+            SpanKind.YEAR -> tr(settings.english, "Год", "Year")
+            SpanKind.ALL -> tr(settings.english, "Всё", "All")
+            SpanKind.RANGE -> tr(settings.english, "Период", "Period")
+            SpanKind.MONTH -> tr(settings.english, "Месяц", "Month")
+        },
         shares = shares,
         english = settings.english,
     )
 }
 
+private fun barParts(amounts: Map<Long, Long>, byId: Map<Long, CategoryEntity>): List<BarPartUi> =
+    amounts.entries
+        .sortedWith(compareByDescending<Map.Entry<Long, Long>> { it.value }.thenBy { it.key })
+        .map { (id, amount) -> BarPartUi(byId[id]?.colorHex ?: MoreGray, amount) }
+
+private fun monthBuckets(bounds: LongRange): List<YearMonth> {
+    val months = mutableListOf<YearMonth>()
+    var cursor = YearMonth.from(LocalDate.ofEpochDay(bounds.first))
+    val end = YearMonth.from(LocalDate.ofEpochDay(bounds.last))
+    while (!cursor.isAfter(end)) {
+        months += cursor
+        cursor = cursor.plusMonths(1)
+    }
+    return months
+}
+
+private fun chartBounds(txs: List<TransactionEntity>, window: LongRange?): LongRange {
+    if (window != null) return window
+    val days = txs.map { it.dateEpochDay }
+    if (days.isEmpty()) {
+        val today = LocalDate.now().toEpochDay()
+        return today..today
+    }
+    return days.min()..days.max()
+}
+
 @Composable
 fun OverviewScreen(
     month: YearMonth,
+    window: LongRange?,
+    kind: SpanKind,
     modifier: Modifier = Modifier,
     viewModel: OverviewViewModel = viewModel(),
 ) {
     val state by viewModel.uiState.collectAsState()
-    LaunchedEffect(month) { viewModel.setMonth(month) }
+    LaunchedEffect(month, window, kind) { viewModel.setPeriod(month, window, kind) }
     val english = state.english
     val accent = if (state.expenseSelected) ExpensePink else IncomeGreen
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp)) {
@@ -246,7 +304,7 @@ fun OverviewScreen(
         Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             StatChip(tr(english, "День (сред.)", "Day (avg.)"), state.dayText, accent, Modifier.weight(1f))
             StatChip(tr(english, "Неделя (сред.)", "Week (avg.)"), state.weekText, accent, Modifier.weight(1f))
-            StatChip(tr(english, "Месяц", "Month"), state.monthText, accent, Modifier.weight(1f))
+            StatChip(state.periodTitle, state.monthText, accent, Modifier.weight(1f))
         }
         state.shares.forEach { share ->
             ShareRow(share)

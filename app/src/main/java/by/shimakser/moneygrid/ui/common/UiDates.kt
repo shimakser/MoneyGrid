@@ -1,5 +1,7 @@
 package by.shimakser.moneygrid.ui.common
 
+import by.shimakser.moneygrid.data.model.ReportSpan
+import by.shimakser.moneygrid.data.model.SpanKind
 import java.time.LocalDate
 import java.time.LocalDateTime
 import java.time.YearMonth
@@ -31,6 +33,46 @@ object UiDates {
     private val weekdaysEn = listOf(
         "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY",
     )
+
+    fun spanLabel(span: ReportSpan, english: Boolean, monthStart: Int, weekSunday: Boolean): String {
+        val range = span.epochRange(monthStart, weekSunday)
+        return when (span.kind) {
+            SpanKind.MONTH -> monthLabel(span.month(), english, ((range?.last ?: 0) - (range?.first ?: 0) + 1).toInt())
+            SpanKind.WEEK -> {
+                val start = ReportSpan.weekStart(span.anchor, weekSunday)
+                weekSpan(start, start.plusDays(6), english)
+            }
+            SpanKind.YEAR -> if (english) "Year ${span.anchor.year}" else "${span.anchor.year} год"
+            SpanKind.DAY -> prettyDay(span.anchor, english)
+            SpanKind.ALL -> if (english) "All time" else "Всё время"
+            SpanKind.RANGE -> {
+                val start = span.from ?: span.anchor
+                val end = span.to ?: start
+                weekSpan(minOf(start, end), maxOf(start, end), english)
+            }
+        }
+    }
+
+    fun prettyMonth(month: YearMonth, english: Boolean): String {
+        val raw = if (english) monthUpperEn[month.monthValue - 1] else monthUpper[month.monthValue - 1]
+        val name = raw.lowercase().replaceFirstChar { it.titlecase() }
+        return "$name ${month.year}"
+    }
+
+    fun prettyDay(date: LocalDate, english: Boolean): String {
+        val month = prettyMonth(YearMonth.from(date), english).substringBeforeLast(' ')
+        return if (english) "$month ${date.dayOfMonth}" else "${date.dayOfMonth} $month ${date.year}"
+    }
+
+    fun weekSpan(start: LocalDate, end: LocalDate, english: Boolean): String {
+        val left = monthShort(YearMonth.from(start), english)
+        val right = monthShort(YearMonth.from(end), english)
+        return if (start.month == end.month && start.year == end.year) {
+            "${start.dayOfMonth} – ${end.dayOfMonth} $right"
+        } else {
+            "${start.dayOfMonth} $left – ${end.dayOfMonth} $right"
+        }
+    }
 
     fun monthLabel(month: YearMonth, english: Boolean = false, dayCount: Int = month.lengthOfMonth()): String {
         val name = if (english) monthUpperEn[month.monthValue - 1] else monthUpper[month.monthValue - 1]

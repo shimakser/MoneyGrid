@@ -38,7 +38,7 @@ object AmountExpression {
         return current.replace('*', '×').replace('/', '÷').replace('-', '−')
     }
 
-    fun evaluate(raw: String): BigDecimal? {
+    fun evaluate(raw: String, allowNonPositive: Boolean = false): BigDecimal? {
         var expr = raw.trim()
         if (expr.isEmpty()) return null
         while (expr.isNotEmpty() && (expr.last() in OPS || expr.last() == '.')) {
@@ -65,7 +65,7 @@ object AmountExpression {
             index += 2
         }
         val scaled = acc.setScale(2, RoundingMode.HALF_UP)
-        if (scaled.signum() <= 0) return null
+        if (!allowNonPositive && scaled.signum() <= 0) return null
         return scaled
     }
 
@@ -81,6 +81,8 @@ object AmountExpression {
         }
         for (ch in expr) {
             if (ch.isDigit() || ch == '.') {
+                number.append(ch)
+            } else if (ch == '-' && number.isEmpty() && tokens.isEmpty()) {
                 number.append(ch)
             } else if (ch in OPS) {
                 if (!flush()) return null

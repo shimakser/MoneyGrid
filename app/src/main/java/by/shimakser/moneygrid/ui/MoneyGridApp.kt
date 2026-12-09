@@ -44,7 +44,8 @@ import by.shimakser.moneygrid.ui.components.CurrencyPickerPage
 import by.shimakser.moneygrid.ui.components.CurrencyPickerScreen
 import by.shimakser.moneygrid.ui.components.EditCategoriesBar
 import by.shimakser.moneygrid.ui.components.MoneyGridTopBar
-import by.shimakser.moneygrid.ui.components.MonthPickerDialog
+import by.shimakser.moneygrid.data.model.SpanKind
+import by.shimakser.moneygrid.ui.components.PeriodSheet
 import by.shimakser.moneygrid.ui.entry.EntryRequest
 import by.shimakser.moneygrid.ui.entry.QuickEntrySheet
 import by.shimakser.moneygrid.ui.navigation.TopLevelDestination
@@ -79,10 +80,14 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
     val totalText by shell.totalText.collectAsState()
     val monthText by shell.monthText.collectAsState()
     val month by shell.month.collectAsState()
+    val span by shell.span.collectAsState()
+    val window by shell.window.collectAsState()
+    val periodPast by shell.periodPast.collectAsState()
     val operationFilter by shell.operationFilter.collectAsState()
+    val accountFilter by shell.accountFilter.collectAsState()
     val operationsViewModel: OperationsViewModel = viewModel()
     val search by operationsViewModel.searchState.collectAsState()
-    var showMonthPicker by rememberSaveable { mutableStateOf(false) }
+    var showPeriod by rememberSaveable { mutableStateOf(false) }
     var createToken by rememberSaveable { mutableIntStateOf(0) }
     var planToken by rememberSaveable { mutableIntStateOf(0) }
     var budgetToken by rememberSaveable { mutableIntStateOf(0) }
@@ -168,10 +173,11 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                         totalText = totalText,
                         showMonthSelector = currentDestination != TopLevelDestination.Accounts,
                         monthText = monthText,
-                        onPreviousMonth = { shell.shiftMonth(-1) },
-                        onNextMonth = { shell.shiftMonth(1) },
-                        onMonthClick = { showMonthPicker = true },
-                        highlightMonth = month.isBefore(YearMonth.now()),
+                        onPreviousMonth = { shell.shift(-1) },
+                        onNextMonth = { shell.shift(1) },
+                        onMonthClick = { showPeriod = true },
+                        highlightMonth = periodPast,
+                        canShift = span.kind != SpanKind.ALL,
                         trailingIcon = when {
                             onOperations -> Icons.Filled.Search
                             onCategories -> Icons.Outlined.Edit
@@ -244,11 +250,24 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                 modifier = Modifier.padding(innerPadding),
             ) {
                 composable(TopLevelDestination.Accounts.route) {
-                    AccountsScreen(createToken = createToken)
+                    AccountsScreen(
+                        createToken = createToken,
+                        window = window,
+                        onTransactions = { accountId ->
+                            shell.setAccountFilter(accountId)
+                            navController.navigate(TopLevelDestination.Operations.route) {
+                                popUpTo(navController.graph.findStartDestination().id) { saveState = true }
+                                launchSingleTop = true
+                                restoreState = true
+                            }
+                        },
+                        onEntry = { entry = it },
+                    )
                 }
                 composable(TopLevelDestination.Categories.route) {
                     CategoriesScreen(
                         month = month,
+                        window = window,
                         editing = editingCategories,
                         onExitEdit = { editingCategories = false },
                         onAddTransaction = { categoryId, type ->
@@ -267,8 +286,11 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                 composable(TopLevelDestination.Operations.route) {
                     OperationsScreen(
                         month = month,
+                        window = window,
                         categoryFilter = operationFilter,
+                        accountFilter = accountFilter,
                         onClearFilter = { shell.setOperationFilter(null) },
+                        onClearAccount = { shell.setAccountFilter(null) },
                         onAdd = { showPicker = true },
                         onEdit = { id -> entry = EntryRequest(transactionId = id) },
                         onClearSearch = { operationsViewModel.setSearch(by.shimakser.moneygrid.ui.screens.operations.OperationSearch()) },
@@ -276,10 +298,10 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
                     )
                 }
                 composable(TopLevelDestination.Overview.route) {
-                    OverviewScreen(month = month)
+                    OverviewScreen(month = month, window = window, kind = span.kind)
                 }
                 composable(TopLevelDestination.Budget.route) {
-                    BudgetScreen(month = month, planToken = budgetToken)
+                    BudgetScreen(month = month, window = window, kind = span.kind, planToken = budgetToken)
                 }
                 composable(TopLevelDestination.Planning.route) {
                     PlanningScreen(month = month, createToken = planToken)
@@ -288,13 +310,13 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
         }
     }
 
-    if (showMonthPicker) {
-        MonthPickerDialog(
-            current = month,
-            onDismiss = { showMonthPicker = false },
+    if (showPeriod) {
+        PeriodSheet(
+            span = span,
+            onDismiss = { showPeriod = false },
             onPick = {
-                shell.setMonth(it)
-                showMonthPicker = false
+                shell.setSpan(it)
+                showPeriod = false
             },
         )
     }
@@ -323,7 +345,7 @@ fun MoneyGridApp(shell: ShellViewModel = viewModel()) {
         )
     }
     if (entry != null) {
-        QuickEntrySheet(request = entry!!, onDismiss = { entry = null })
+        QuickEntrySheet(request = entry!!, month = month, onDismiss = { entry = null })
     }
     if (showAbout) AboutDialog(onDismiss = { showAbout = false })
 }

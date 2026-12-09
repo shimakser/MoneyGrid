@@ -46,6 +46,7 @@ import by.shimakser.moneygrid.data.model.Ledger
 import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Period
 import by.shimakser.moneygrid.data.model.Rates
+import by.shimakser.moneygrid.data.model.SpanKind
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
 import by.shimakser.moneygrid.ui.common.tr
@@ -91,6 +92,7 @@ data class ValueRowUi(
 
 data class AnalysisUiState(
     val year: Int = YearMonth.now().year,
+    val yearLabel: String = year.toString(),
     val categories: List<String> = emptyList(),
     val expenseRows: List<MatrixRowUi> = emptyList(),
     val expenseSum: MatrixRowUi = MatrixRowUi("", null, "", "", "", emptyList()),
@@ -109,6 +111,8 @@ data class AnalysisUiState(
 class AnalysisViewModel : ViewModel() {
     private val repository = ServiceLocator.repository
     private val month = MutableStateFlow(YearMonth.now())
+    private val window = MutableStateFlow<LongRange?>(Period.days(YearMonth.now()))
+    private val kind = MutableStateFlow(SpanKind.MONTH)
 
     val uiState = combine(
         combine(
@@ -121,17 +125,22 @@ class AnalysisViewModel : ViewModel() {
         ) { accounts, txs, categories, ratePair ->
             YearSlice(accounts, txs, categories, ratePair.first, ratePair.second)
         },
-        month,
+        combine(month, window, kind) { period, selectedWindow, selectedKind ->
+            Triple(period, selectedWindow, selectedKind)
+        },
         ServiceLocator.settings.settings,
-    ) { slice, period, settings ->
+    ) { slice, held, settings ->
+        val (period, selectedWindow, selectedKind) = held
         val secondary = settings.analysisSecondary.ifBlank { settings.baseCurrency }
+        val visible = if (selectedWindow == null) slice.txs else slice.txs.filter { it.dateEpochDay in selectedWindow }
         buildAnalysis(
-            slice,
+            slice.copy(txs = visible),
             period,
             settings.monthStartDay,
             settings.english,
             settings.analysisPrimary.ifBlank { "USD" },
             secondary,
+            allYears = selectedKind == SpanKind.ALL,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), AnalysisUiState())
 
@@ -141,8 +150,10 @@ class AnalysisViewModel : ViewModel() {
         }
     }
 
-    fun setMonth(value: YearMonth) {
+    fun setPeriod(value: YearMonth, selectedWindow: LongRange?, selectedKind: SpanKind) {
         month.value = value
+        window.value = selectedWindow
+        kind.value = selectedKind
     }
 
     fun setRate(periodKey: Int, text: String) {
@@ -175,13 +186,20 @@ private fun buildAnalysis(
     english: Boolean,
     primaryCurrency: String,
     secondaryCurrency: String,
+    allYears: Boolean = false,
 ): AnalysisUiState {
     val parents = slice.categories
         .filter { it.parentId == null && it.type == CategoryType.EXPENSE }
         .sortedBy { it.sortOrder }
     val incomeColumns = incomeColumns(slice.categories)
     val currencies = listOf(primaryCurrency, secondaryCurrency)
-    val months = (1..12).map { YearMonth.of(period.year, it) }
+    val years = if (allYears) {
+        val found = slice.txs.map { java.time.LocalDate.ofEpochDay(it.dateEpochDay).year }.distinct().sorted()
+        if (found.isEmpty()) listOf(period.year) else found
+    } else {
+        listOf(period.year)
+    }
+    val months = years.flatMap { year -> (1..12).map { YearMonth.of(year, it) } }
     val buckets = months.map { month ->
         val key = Period.key(month)
         MonthBucket(
@@ -213,6 +231,10 @@ private fun buildAnalysis(
     val usdIncomes = buckets.map { AnalysisMath.usdMinor(it.incomeByn, it.rate) }
     return AnalysisUiState(
         year = period.year,
+        yearLabel = when {
+            years.size > 1 -> "${years.first()}–${years.last()}"
+            else -> years.first().toString()
+        },
         categories = parents.map { it.name },
         expenseRows = expenseRows,
         expenseSum = MatrixRowUi(
@@ -445,6 +467,8 @@ private fun plainOrDash(minor: Long?): String = if (minor == null) "—" else Mo
 @Composable
 fun AnalysisScreen(
     month: YearMonth,
+    window: LongRange?,
+    kind: SpanKind,
     modifier: Modifier = Modifier,
     viewModel: AnalysisViewModel = viewModel(),
 ) {
@@ -452,11 +476,11 @@ fun AnalysisScreen(
     val english = ServiceLocator.settings.settings.collectAsState().value.english
     var rateKey by remember { mutableStateOf<Int?>(null) }
     var currencySlot by remember { mutableStateOf<Boolean?>(null) }
-    LaunchedEffect(month) { viewModel.setMonth(month) }
+    LaunchedEffect(month, window, kind) { viewModel.setPeriod(month, window, kind) }
     val currentKey = Period.key(month)
     Column(modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
         AnalysisCard(
-            title = tr(english, "Расходы ${state.year}", "Expenses ${state.year}"),
+            title = tr(english, "Расходы ${state.yearLabel}", "Expenses ${state.yearLabel}"),
             caption = tr(english, "Курс — сколько BYN за 1 USD. Нажмите, чтобы изменить.", "Rate is BYN per 1 USD. Tap to change."),
         ) {
             Matrix(

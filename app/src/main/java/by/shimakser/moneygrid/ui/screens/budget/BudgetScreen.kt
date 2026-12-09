@@ -59,6 +59,7 @@ import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.Ledger
 import by.shimakser.moneygrid.data.model.Money
 import by.shimakser.moneygrid.data.model.Period
+import by.shimakser.moneygrid.data.model.SpanKind
 import by.shimakser.moneygrid.data.model.Rates
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
@@ -148,24 +149,26 @@ private data class BudgetTarget(val kind: String, val id: Long, val currency: St
 
 class BudgetViewModel : ViewModel() {
     private val repository = ServiceLocator.repository
-    private val month = MutableStateFlow(YearMonth.now())
+    private val periodState = MutableStateFlow(BudgetPeriod(YearMonth.now(), Period.days(YearMonth.now()), SpanKind.MONTH))
 
     val uiState: StateFlow<BudgetUiState> = combine(
         repository.observeAccountsWithBalance(),
         repository.observeCategories(),
         repository.observeTransactions(),
         repository.observeBudgets(),
-        combine(repository.observeRates(), month, ServiceLocator.settings.settings) { rates, period, settings ->
-            Triple(rates, period, settings)
+        combine(repository.observeRates(), periodState, ServiceLocator.settings.settings) { rates, held, settings ->
+            Triple(rates, held, settings)
         },
     ) { accounts, categories, txs, budgets, extra ->
-        val (rates, period, settings) = extra
+        val (rates, held, settings) = extra
+        val period = held.month
+        val window = held.window
         val start = settings.monthStartDay
         val base = settings.baseCurrency
         fun show(byn: Long) = CurrencyFormat.format(Rates.fromBase(byn, base, rates), base)
         val key = Period.key(period)
         val monthBudgets = budgets.filter { it.periodYearMonth == null || it.periodYearMonth == key }
-        val expenseTotals = Ledger.totalsByCategory(txs, categories, period, TransactionType.EXPENSE, rates, start)
+        val expenseTotals = Ledger.totalsByCategory(txs, categories, window, TransactionType.EXPENSE, rates)
         val parents = categories.filter { it.parentId == null && it.type == CategoryType.EXPENSE }
         val ranked = parents.map { it to (expenseTotals[it.id] ?: 0L) }.sortedByDescending { it.second }
         val top = ranked.take(3)
@@ -186,14 +189,14 @@ class BudgetViewModel : ViewModel() {
         } else {
             emptyList()
         }
-        val expenseSpent = Ledger.total(txs, period, TransactionType.EXPENSE, rates, start)
+        val expenseSpent = Ledger.total(txs, window, TransactionType.EXPENSE, rates)
         val expenseBudget = monthBudgets.filter { it.categoryId != null }.sumOf { budget ->
             val category = categories.firstOrNull { it.id == budget.categoryId }
             if (category?.type == CategoryType.EXPENSE) Rates.toBase(budget.expectedAmountMinor, budget.currency, rates) else 0L
         }
         val savingsAccounts = accounts.filter { !it.account.archived && it.account.type == AccountType.SAVINGS }
         val savingsRows = savingsAccounts.map { item ->
-            val flow = Ledger.accountFlow(item.account.id, txs, period, start)
+            val flow = Ledger.accountFlow(item.account.id, txs, window)
             SavingsRowUi(
                 accountId = item.account.id,
                 name = item.account.name,
@@ -205,12 +208,12 @@ class BudgetViewModel : ViewModel() {
             )
         }
         val savingsBase = savingsAccounts.sumOf { item ->
-            Rates.toBase(Ledger.accountFlow(item.account.id, txs, period, start), item.account.currency, rates)
+            Rates.toBase(Ledger.accountFlow(item.account.id, txs, window), item.account.currency, rates)
         }
         val savingsBudget = monthBudgets.filter { it.accountId != null }.sumOf {
             Rates.toBase(it.expectedAmountMinor, it.currency, rates)
         }
-        val incomeTotals = Ledger.totalsByCategory(txs, categories, period, TransactionType.INCOME, rates, start)
+        val incomeTotals = Ledger.totalsByCategory(txs, categories, window, TransactionType.INCOME, rates)
         val incomeCategories = categories.filter { it.parentId == null && it.type == CategoryType.INCOME }
         val incomeRows = incomeCategories.map { category ->
             IncomeRowUi(
@@ -221,7 +224,7 @@ class BudgetViewModel : ViewModel() {
                 category.iconKey,
             )
         }
-        val incomeReceived = Ledger.total(txs, period, TransactionType.INCOME, rates, start)
+        val incomeReceived = Ledger.total(txs, window, TransactionType.INCOME, rates)
         val incomeBudget = monthBudgets.filter { it.categoryId != null }.sumOf { budget ->
             val category = categories.firstOrNull { it.id == budget.categoryId }
             if (category?.type == CategoryType.INCOME) Rates.toBase(budget.expectedAmountMinor, budget.currency, rates) else 0L
@@ -273,7 +276,9 @@ class BudgetViewModel : ViewModel() {
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), BudgetUiState())
 
-    fun setMonth(value: YearMonth) { month.value = value }
+    fun setPeriod(month: YearMonth, window: LongRange?, kind: SpanKind) {
+        periodState.value = BudgetPeriod(month, window, kind)
+    }
 
     fun setCategoryBudget(categoryId: Long, text: String) = save(categoryId, text, account = false, currency = Money.BASE_CURRENCY)
     fun setAccountBudget(accountId: Long, text: String, currency: String) = save(accountId, text, account = true, currency = currency)
@@ -285,7 +290,7 @@ class BudgetViewModel : ViewModel() {
             val accounts = repository.observeAccountsWithBalance().first()
             val rates = repository.observeRates().first()
             val start = ServiceLocator.settings.settings.first().monthStartDay
-            val period = month.value
+            val period = periodState.value.month
             val seeds = when (preset) {
                 BudgetPreset.CURRENT -> monthSeeds(period, txs, categories, accounts, rates, start)
                 BudgetPreset.LAST -> monthSeeds(period.minusMonths(1), txs, categories, accounts, rates, start)
@@ -308,24 +313,28 @@ class BudgetViewModel : ViewModel() {
     }
 
     fun clearPlan() {
-        viewModelScope.launch { repository.replaceMonthBudgets(Period.key(month.value), emptyList()) }
+        viewModelScope.launch { repository.replaceMonthBudgets(Period.key(periodState.value.month), emptyList()) }
     }
 
     private fun save(id: Long, text: String, account: Boolean, currency: String) {
         val amount = Money.toMinorOrNull(text) ?: 0L
         viewModelScope.launch {
-            val key = Period.key(month.value)
+            val key = Period.key(periodState.value.month)
             if (account) repository.upsertAccountBudget(id, key, amount, currency)
             else repository.upsertCategoryBudget(id, key, amount, currency)
         }
     }
 }
 
+private data class BudgetPeriod(val month: YearMonth, val window: LongRange?, val kind: SpanKind)
+
 private enum class BudgetPage { PLAN, ANALYSIS }
 
 @Composable
 fun BudgetScreen(
     month: YearMonth,
+    window: LongRange?,
+    kind: SpanKind,
     planToken: Int,
     modifier: Modifier = Modifier,
     viewModel: BudgetViewModel = viewModel(),
@@ -337,7 +346,7 @@ fun BudgetScreen(
     var showOthers by remember { mutableStateOf(false) }
     var planSheet by remember { mutableStateOf(false) }
     var seenPlanToken by remember { mutableIntStateOf(planToken) }
-    LaunchedEffect(month) { viewModel.setMonth(month) }
+    LaunchedEffect(month, window, kind) { viewModel.setPeriod(month, window, kind) }
     LaunchedEffect(planToken) {
         if (planToken != seenPlanToken) {
             seenPlanToken = planToken
@@ -348,7 +357,7 @@ fun BudgetScreen(
     Column(modifier.fillMaxSize()) {
         BudgetPages(page, english) { page = it }
         if (page == BudgetPage.ANALYSIS) {
-            AnalysisScreen(month = month, modifier = Modifier.weight(1f))
+            AnalysisScreen(month = month, window = window, kind = kind, modifier = Modifier.weight(1f))
         } else {
             Column(Modifier.weight(1f)) {
                 BudgetPlan(state, english, Modifier.weight(1f), onChip = { chip ->

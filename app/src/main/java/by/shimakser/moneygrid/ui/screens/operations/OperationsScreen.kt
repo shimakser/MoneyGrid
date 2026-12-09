@@ -95,6 +95,12 @@ data class OperationDayUi(
 data class OperationsUiState(
     val days: List<OperationDayUi> = emptyList(),
     val filterName: String? = null,
+    val accountName: String? = null,
+    val accountIcon: String = "card",
+    val accountColor: String = "#607D8B",
+    val accountCount: Int = 0,
+    val accountTotal: String = "",
+    val accountPositive: Boolean = true,
     val openingText: String = "",
     val closingText: String = "",
     val openingPositive: Boolean = true,
@@ -105,7 +111,9 @@ data class OperationsUiState(
 
 private data class OperationQuery(
     val month: YearMonth,
+    val window: LongRange?,
     val categoryId: Long?,
+    val accountId: Long?,
     val search: OperationSearch,
     val settings: AppSettings,
 )
@@ -113,7 +121,9 @@ private data class OperationQuery(
 class OperationsViewModel : ViewModel() {
     private val repository = ServiceLocator.repository
     private val month = MutableStateFlow(YearMonth.now())
+    private val window = MutableStateFlow<LongRange?>(Period.days(YearMonth.now()))
     private val filter = MutableStateFlow<Long?>(null)
+    private val accountFilter = MutableStateFlow<Long?>(null)
     private val search = MutableStateFlow(OperationSearch())
 
     val searchState: StateFlow<OperationSearch> = search
@@ -123,15 +133,22 @@ class OperationsViewModel : ViewModel() {
         repository.observeAccounts(),
         repository.observeCategories(),
         repository.observeRates(),
-        combine(month, filter, search, ServiceLocator.settings.settings) { selected, categoryId, query, settings ->
-            OperationQuery(selected, categoryId, query, settings)
+        combine(
+            combine(month, window) { selected, win -> selected to win },
+            combine(filter, accountFilter) { categoryId, accountId -> categoryId to accountId },
+            search,
+            ServiceLocator.settings.settings,
+        ) { period, filters, query, settings ->
+            OperationQuery(period.first, period.second, filters.first, filters.second, query, settings)
         },
     ) { txs, accounts, categories, rates, query ->
         build(txs, accounts, categories, rates, query)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), OperationsUiState())
 
     fun setMonth(value: YearMonth) { month.value = value }
+    fun setWindow(value: LongRange?) { window.value = value }
     fun setFilter(categoryId: Long?) { filter.value = categoryId }
+    fun setAccountFilter(accountId: Long?) { accountFilter.value = accountId }
     fun setSearch(value: OperationSearch) { search.value = value }
 
     private fun build(
@@ -142,10 +159,11 @@ class OperationsViewModel : ViewModel() {
         query: OperationQuery,
     ): OperationsUiState {
         val settings = query.settings
-        val range = Period.days(query.month, settings.monthStartDay)
+        val range = query.window
         val filtered = txs.filter { tx ->
-            tx.dateEpochDay in range &&
+            Ledger.inWindow(tx, range) &&
                 Ledger.matchesCategory(tx, query.categoryId, categories) &&
+                matchesAccount(tx, query.accountId) &&
                 matchesSearch(tx, query.search, categories)
         }
         val today = LocalDate.now()
@@ -173,11 +191,21 @@ class OperationsViewModel : ViewModel() {
                     },
                 )
             }
-        val opening = balanceBefore(accounts, txs, rates, settings.baseCurrency, range.first)
-        val closing = balanceBefore(accounts, txs, rates, settings.baseCurrency, range.last + 1)
+        val opening = balanceBefore(accounts, txs, rates, settings.baseCurrency, range?.first ?: Long.MIN_VALUE)
+        val closing = balanceBefore(accounts, txs, rates, settings.baseCurrency, (range?.last ?: Long.MAX_VALUE - 1) + 1)
+        val account = query.accountId?.let { id -> accounts.firstOrNull { it.id == id } }
+        val accountNet = if (account == null) 0L else filtered.sumOf { tx ->
+            Rates.convert(accountDelta(account.id, tx), account.currency, settings.baseCurrency, rates)
+        }
         return OperationsUiState(
             days = days,
             filterName = query.categoryId?.let { id -> categories.firstOrNull { it.id == id }?.name },
+            accountName = account?.name,
+            accountIcon = account?.iconKey ?: "card",
+            accountColor = account?.colorHex ?: "#607D8B",
+            accountCount = if (account == null) 0 else filtered.size,
+            accountTotal = if (account == null) "" else CurrencyFormat.format(accountNet, settings.baseCurrency),
+            accountPositive = accountNet >= 0,
             openingText = CurrencyFormat.format(opening, settings.baseCurrency),
             closingText = CurrencyFormat.format(closing, settings.baseCurrency),
             openingPositive = opening >= 0,
@@ -229,6 +257,13 @@ class OperationsViewModel : ViewModel() {
             }
             Rates.convert(balance, account.currency, currency, rates)
         }
+
+    private fun matchesAccount(tx: TransactionEntity, accountId: Long?): Boolean {
+        if (accountId == null) return true
+        return tx.accountId == accountId || tx.toAccountId == accountId
+    }
+
+    private fun accountDelta(accountId: Long, tx: TransactionEntity): Long = delta(accountId, tx)
 
     private fun delta(accountId: Long, tx: TransactionEntity): Long = when (tx.type) {
         TransactionType.INCOME -> if (tx.accountId == accountId) tx.amountMinor else 0L
@@ -299,8 +334,11 @@ class OperationsViewModel : ViewModel() {
 @Composable
 fun OperationsScreen(
     month: YearMonth,
+    window: LongRange?,
     categoryFilter: Long?,
+    accountFilter: Long?,
     onClearFilter: () -> Unit,
+    onClearAccount: () -> Unit,
     onAdd: () -> Unit,
     onEdit: (Long) -> Unit,
     onClearSearch: () -> Unit,
@@ -309,11 +347,45 @@ fun OperationsScreen(
 ) {
     val state by viewModel.uiState.collectAsState()
     LaunchedEffect(month) { viewModel.setMonth(month) }
+    LaunchedEffect(window) { viewModel.setWindow(window) }
     LaunchedEffect(categoryFilter) { viewModel.setFilter(categoryFilter) }
+    LaunchedEffect(accountFilter) { viewModel.setAccountFilter(accountFilter) }
     val english = state.english
 
     Box(modifier.fillMaxSize()) {
         LazyColumn(Modifier.fillMaxSize()) {
+            val accountName = state.accountName
+            if (accountName != null) {
+                item {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        Row(
+                            Modifier
+                                .clip(RoundedCornerShape(50))
+                                .background(Visuals.color(state.accountColor))
+                                .padding(start = 10.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Visuals.icon(state.accountIcon), contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text(accountName, color = Color.White, modifier = Modifier.padding(start = 6.dp), fontWeight = FontWeight.SemiBold)
+                            IconButton(onClick = onClearAccount) {
+                                Icon(Icons.Filled.Close, contentDescription = tr(english, "Сбросить", "Clear"), tint = Color.White)
+                            }
+                        }
+                        Row(Modifier.fillMaxWidth().padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                operationCount(state.accountCount, english),
+                                modifier = Modifier.weight(1f),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            Text(
+                                state.accountTotal,
+                                color = if (state.accountPositive) IncomeGreen else ExpenseRed,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                        }
+                    }
+                }
+            } else {
             item {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
@@ -332,6 +404,7 @@ fun OperationsScreen(
                         Modifier.weight(1f),
                     )
                 }
+            }
             }
             if (state.filterName != null || state.searchActive) {
                 item {
@@ -357,7 +430,7 @@ fun OperationsScreen(
             if (state.days.isEmpty()) {
                 item {
                     Text(
-                        tr(english, "В этом месяце операций нет", "No operations this month"),
+                        tr(english, "В этом периоде операций нет", "No operations in this period"),
                         modifier = Modifier.padding(24.dp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -447,4 +520,15 @@ private fun OperationRow(item: OperationItemUi, onClick: () -> Unit) {
             }
         }
     }
+}
+
+private fun operationCount(count: Int, english: Boolean): String {
+    if (english) return if (count == 1) "1 transaction" else "$count transactions"
+    val word = when {
+        count % 100 in 11..14 -> "операций"
+        count % 10 == 1 -> "операция"
+        count % 10 in 2..4 -> "операции"
+        else -> "операций"
+    }
+    return "$count $word"
 }

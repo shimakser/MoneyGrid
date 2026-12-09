@@ -20,6 +20,7 @@ private val MoneyGridDarkColors = darkColorScheme(
     surfaceVariant = GridSurfaceVariant,
     onSurfaceVariant = GridOnSurfaceVariant,
     outline = GridOutline,
+    surfaceTint = Color.Transparent,
     error = ExpenseRed,
 )
 

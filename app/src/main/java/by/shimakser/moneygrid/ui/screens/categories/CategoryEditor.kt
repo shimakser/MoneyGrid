@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
@@ -24,6 +25,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Paid
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DropdownMenu
@@ -77,7 +79,7 @@ fun CategoryEditor(
     onConvert: (Long) -> Unit,
     onMerge: (Long, Long) -> Unit,
     onDelete: (Long) -> Unit,
-    onCreate: (CategoryEntity, List<String>) -> Unit = { _, _ -> },
+    onCreate: (CategoryEntity, List<Pair<String, String>>) -> Unit = { _, _ -> },
 ) {
     val english = ServiceLocator.settings.settings.collectAsState().value.english
     val isNew = category.id == 0L
@@ -86,7 +88,9 @@ fun CategoryEditor(
     var colorHex by remember(category.id) { mutableStateOf(category.colorHex) }
     var currency by remember(category.id) { mutableStateOf(category.currency) }
     var archived by remember(category.id) { mutableStateOf(category.archived) }
-    var pendingChildren by remember(category.id) { mutableStateOf(listOf<String>()) }
+    var pendingChildren by remember(category.id) { mutableStateOf(listOf<Pair<String, String>>()) }
+    var editingChild by remember { mutableStateOf<CategoryEntity?>(null) }
+    var editingPending by remember { mutableStateOf<Int?>(null) }
     var error by remember { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<Long?>(null) }
     var mergeSource by remember { mutableStateOf<Long?>(null) }
@@ -184,18 +188,29 @@ fun CategoryEditor(
                     fontWeight = FontWeight.SemiBold,
                 )
                 if (isNew) {
-                    pendingChildren.forEach { child ->
-                        Text(child, modifier = Modifier.padding(vertical = 8.dp))
+                    pendingChildren.forEachIndexed { index, (childName, childIcon) ->
+                        Row(
+                            Modifier.fillMaxWidth().clickable { editingPending = index }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(Visuals.icon(childIcon), contentDescription = null, tint = Visuals.color(colorHex))
+                            Text(childName, modifier = Modifier.padding(start = 12.dp))
+                        }
                     }
                 }
                 children.forEach { child ->
                     Row(Modifier.fillMaxWidth().padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            Modifier.weight(1f).clickable { editingChild = child },
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
                         Icon(Visuals.icon(child.iconKey), contentDescription = null, tint = Visuals.color(child.colorHex))
                         Text(
                             child.name,
                             modifier = Modifier.padding(start = 12.dp).weight(1f),
                             color = if (child.archived) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
                         )
+                        }
                         Box {
                             IconButton(onClick = { menuFor = child.id }) {
                                 Icon(Icons.Filled.MoreVert, contentDescription = null)
@@ -259,9 +274,38 @@ fun CategoryEditor(
             tr(english, "Добавить", "Add"),
             { adding = false },
         ) { childName ->
-            if (isNew) pendingChildren = pendingChildren + childName else onAddChild(childName)
+            if (isNew) pendingChildren = pendingChildren + (childName to iconKey) else onAddChild(childName)
             adding = false
         }
+    }
+    val pendingIndex = editingPending
+    if (isNew && pendingIndex != null && pendingIndex in pendingChildren.indices) {
+        val pending = pendingChildren[pendingIndex]
+        SubcategoryEditor(
+            english = english,
+            name = pending.first,
+            iconKey = pending.second,
+            colorHex = colorHex,
+            onDismiss = { editingPending = null },
+            onDone = { nextName, nextIcon ->
+                pendingChildren = pendingChildren.toMutableList().also { it[pendingIndex] = nextName to nextIcon }
+                editingPending = null
+            },
+        )
+    }
+    val child = editingChild
+    if (child != null) {
+        SubcategoryEditor(
+            english = english,
+            name = child.name,
+            iconKey = child.iconKey,
+            colorHex = child.colorHex,
+            onDismiss = { editingChild = null },
+            onDone = { nextName, nextIcon ->
+                onChange(child.copy(name = nextName, iconKey = nextIcon))
+                editingChild = null
+            },
+        )
     }
     if (pickingIcon) {
         Dialog(
@@ -318,6 +362,108 @@ fun CategoryEditor(
             },
             confirmButton = { TextButton(onClick = { mergeSource = null }) { Text(tr(english, "Закрыть", "Close")) } },
         )
+    }
+}
+
+@Composable
+private fun SubcategoryEditor(
+    english: Boolean,
+    name: String,
+    iconKey: String,
+    colorHex: String,
+    onDismiss: () -> Unit,
+    onDone: (String, String) -> Unit,
+) {
+    var draftName by remember { mutableStateOf(name) }
+    var draftIcon by remember { mutableStateOf(iconKey) }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onSurface) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
+            ) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Filled.Close, contentDescription = tr(english, "Закрыть", "Close"))
+                    }
+                    Text(
+                        tr(english, "Подкатегория", "Subcategory"),
+                        modifier = Modifier.weight(1f),
+                        style = MaterialTheme.typography.titleLarge,
+                    )
+                    Button(
+                        onClick = { if (draftName.isNotBlank()) onDone(draftName.trim(), draftIcon) },
+                        shape = RoundedCornerShape(50),
+                    ) { Text(tr(english, "Готово", "Done")) }
+                }
+                Box(Modifier.fillMaxWidth().padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
+                    Box(
+                        Modifier.size(88.dp).clip(CircleShape).background(Visuals.color(colorHex)),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(Visuals.icon(draftIcon), contentDescription = null, tint = Color.White, modifier = Modifier.size(40.dp))
+                    }
+                }
+                OutlinedTextField(
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    label = { Text(tr(english, "Название", "Name")) },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 16.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Filled.Star, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Text(
+                        tr(english, "Значок", "Icon"),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(start = 6.dp),
+                    )
+                }
+                Box(
+                    Modifier
+                        .padding(top = 8.dp)
+                        .height(2.dp)
+                        .fillMaxWidth(0.28f)
+                        .align(Alignment.CenterHorizontally)
+                        .background(MaterialTheme.colorScheme.primary),
+                )
+                Column(Modifier.verticalScroll(rememberScrollState()).padding(12.dp)) {
+                    Visuals.accountPickerIcons.chunked(5).forEach { row ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            row.forEach { key ->
+                                val selected = key == draftIcon
+                                Box(
+                                    Modifier
+                                        .padding(6.dp)
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(if (selected) Color(0xFFB7BDF2) else MaterialTheme.colorScheme.surfaceVariant)
+                                        .clickable { draftIcon = key },
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        Visuals.icon(key),
+                                        contentDescription = null,
+                                        tint = if (selected) Color(0xFF2A2E55) else MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                            }
+                            repeat(5 - row.size) { Box(Modifier.padding(6.dp).size(52.dp)) }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

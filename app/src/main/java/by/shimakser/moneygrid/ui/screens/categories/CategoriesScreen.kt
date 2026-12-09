@@ -112,35 +112,36 @@ data class CategoriesUiState(
     val operationCounts: Map<Long, Int> = emptyMap(),
 )
 
+private data class CategoryPeriod(val month: YearMonth, val window: LongRange?)
+
 class CategoriesViewModel : ViewModel() {
     private val repository = ServiceLocator.repository
     private val mode = MutableStateFlow(CategoryType.EXPENSE)
-    private val month = MutableStateFlow(YearMonth.now())
+    private val period = MutableStateFlow(CategoryPeriod(YearMonth.now(), Period.days(YearMonth.now())))
 
     val uiState: StateFlow<CategoriesUiState> = combine(
         repository.observeCategories(),
         repository.observeTransactions(),
         repository.observeRates(),
-        combine(mode, month, repository.observeBudgets()) { selected, period, budgets ->
-            Triple(selected, period, budgets)
+        combine(mode, period, repository.observeBudgets()) { selected, held, budgets ->
+            Triple(selected, held, budgets)
         },
         ServiceLocator.settings.settings,
     ) { categories, txs, rates, extra, settings ->
-        val (selected, period, budgets) = extra
-        val start = settings.monthStartDay
+        val (selected, held, budgets) = extra
         val base = settings.baseCurrency
         fun show(byn: Long) = CurrencyFormat.format(Rates.fromBase(byn, base, rates), base)
-        val expense = Ledger.total(txs, period, TransactionType.EXPENSE, rates, start)
-        val income = Ledger.total(txs, period, TransactionType.INCOME, rates, start)
+        val expense = Ledger.total(txs, held.window, TransactionType.EXPENSE, rates)
+        val income = Ledger.total(txs, held.window, TransactionType.INCOME, rates)
         val type = if (selected == CategoryType.EXPENSE) TransactionType.EXPENSE else TransactionType.INCOME
-        val totals = Ledger.totalsByCategory(txs, categories, period, type, rates, start)
+        val totals = Ledger.totalsByCategory(txs, categories, held.window, type, rates)
         val parents = categories
             .filter { it.parentId == null && it.type == selected && !it.archived }
             .sortedWith(compareBy({ it.sortOrder }, { it.id }))
         val counts = parents.associate { parent ->
-            parent.id to Ledger.countFor(txs, categories, period, parent.id, start)
+            parent.id to Ledger.countFor(txs, categories, held.window, parent.id)
         }
-        val planKey = Period.key(period)
+        val planKey = Period.key(held.month)
         fun budgetMinor(categoryId: Long): Long? {
             val rows = budgets.filter {
                 it.categoryId == categoryId && (it.periodYearMonth == planKey || it.periodYearMonth == null)
@@ -172,12 +173,14 @@ class CategoriesViewModel : ViewModel() {
             incomeText = show(income),
             categories = categories,
             totals = totals,
-            month = period,
+            month = held.month,
             operationCounts = counts,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CategoriesUiState())
 
-    fun setMonth(value: YearMonth) { month.value = value }
+    fun setPeriod(month: YearMonth, window: LongRange?) {
+        period.value = CategoryPeriod(month, window)
+    }
     fun setMode(value: CategoryType) { mode.value = value }
     fun toggleMode() {
         mode.value = if (mode.value == CategoryType.EXPENSE) CategoryType.INCOME else CategoryType.EXPENSE
@@ -187,7 +190,7 @@ class CategoriesViewModel : ViewModel() {
         viewModelScope.launch { repository.reorderCategories(ids) }
     }
 
-    fun addCategory(draft: CategoryEntity, childNames: List<String> = emptyList()) {
+    fun addCategory(draft: CategoryEntity, children: List<Pair<String, String>> = emptyList()) {
         if (draft.name.isBlank()) return
         viewModelScope.launch {
             val existing = repository.observeCategories().first()
@@ -195,14 +198,14 @@ class CategoriesViewModel : ViewModel() {
             val id = repository.addCategory(
                 draft.copy(name = draft.name.trim(), parentId = null, sortOrder = order),
             )
-            childNames.forEach { child ->
+            children.forEach { (child, icon) ->
                 if (child.isBlank()) return@forEach
                 repository.addCategory(
                     CategoryEntity(
                         name = child.trim(),
                         type = draft.type,
                         parentId = id,
-                        iconKey = draft.iconKey,
+                        iconKey = icon.ifBlank { draft.iconKey },
                         colorHex = draft.colorHex,
                         currency = draft.currency,
                     ),
@@ -247,7 +250,7 @@ class CategoriesViewModel : ViewModel() {
         val amount = Money.toMinorOrNull(text) ?: 0L
         viewModelScope.launch {
             val category = repository.observeCategories().first().firstOrNull { it.id == categoryId }
-            repository.upsertCategoryBudget(categoryId, Period.key(month.value), amount, category?.currency ?: Money.BASE_CURRENCY)
+            repository.upsertCategoryBudget(categoryId, Period.key(period.value.month), amount, category?.currency ?: Money.BASE_CURRENCY)
         }
     }
 
@@ -273,6 +276,7 @@ class CategoriesViewModel : ViewModel() {
 @Composable
 fun CategoriesScreen(
     month: YearMonth,
+    window: LongRange?,
     editing: Boolean,
     onExitEdit: () -> Unit,
     onAddTransaction: (Long, TransactionType) -> Unit,
@@ -291,7 +295,7 @@ fun CategoriesScreen(
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
     var cellWidth by remember { mutableStateOf(1f) }
     var cellHeight by remember { mutableStateOf(1f) }
-    LaunchedEffect(month) { viewModel.setMonth(month) }
+    LaunchedEffect(month, window) { viewModel.setPeriod(month, window) }
     LaunchedEffect(state.mode, state.slices) {
         if (draggingId == null) arranged = null
     }

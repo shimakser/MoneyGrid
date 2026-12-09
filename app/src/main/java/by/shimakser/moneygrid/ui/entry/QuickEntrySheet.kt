@@ -10,11 +10,8 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -55,9 +52,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
-import by.shimakser.moneygrid.data.local.entity.AccountEntity
-import by.shimakser.moneygrid.data.local.entity.CategoryEntity
-import by.shimakser.moneygrid.data.model.CategoryType
 import by.shimakser.moneygrid.data.model.CurrencyFormat
 import by.shimakser.moneygrid.data.model.TransactionType
 import by.shimakser.moneygrid.di.ServiceLocator
@@ -67,6 +61,7 @@ import by.shimakser.moneygrid.ui.common.tr
 import by.shimakser.moneygrid.ui.theme.ExpenseRed
 import by.shimakser.moneygrid.ui.theme.IncomeGreen
 import java.time.LocalDate
+import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -74,6 +69,7 @@ import java.util.Locale
 @Composable
 fun QuickEntrySheet(
     request: EntryRequest,
+    month: YearMonth,
     onDismiss: () -> Unit,
 ) {
     val viewModel: EntryViewModel = viewModel(
@@ -108,7 +104,7 @@ fun QuickEntrySheet(
         }
         val confirmColor = confirmColor(state)
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
-            SelectorRow(state, viewModel)
+            SelectorRow(state, viewModel, month)
             SubcategoryRow(state, viewModel::setSubcategory)
             if (state.type != TransactionType.TRANSFER && categoryCurrenciesDiffer(state)) {
                 DualAmount(state, english, viewModel)
@@ -374,7 +370,7 @@ private fun TypeSwitch(selected: TransactionType, onSelect: (TransactionType) ->
 }
 
 @Composable
-private fun SelectorRow(state: EntryUiState, viewModel: EntryViewModel) {
+private fun SelectorRow(state: EntryUiState, viewModel: EntryViewModel, month: YearMonth) {
     var picking by remember { mutableStateOf<PickTarget?>(null) }
     val english = ServiceLocator.settings.settings.collectAsState().value.english
     val account = state.accounts.firstOrNull { it.id == state.accountId }
@@ -430,18 +426,29 @@ private fun SelectorRow(state: EntryUiState, viewModel: EntryViewModel) {
         }
     }
     }
-    if (picking != null) {
-        PickerDialog(
-            target = picking!!,
-            accounts = state.accounts,
-            categories = parentCategories(state),
+    val target = picking
+    if (target == PickTarget.CATEGORY) {
+        CategoryTargetPicker(
+            type = state.type,
+            selectedId = state.categoryId,
+            month = month,
             onDismiss = { picking = null },
-            onAccount = {
-                if (picking == PickTarget.TO_ACCOUNT) viewModel.setToAccount(it) else viewModel.setAccount(it)
+            onPick = {
+                viewModel.setCategory(it)
                 picking = null
             },
-            onCategory = {
-                viewModel.setCategory(it)
+        )
+    } else if (target != null) {
+        val income = state.type == TransactionType.INCOME
+        AccountSourcePicker(
+            title = when (target) {
+                PickTarget.TO_ACCOUNT -> tr(english, "На счёт", "To account")
+                else -> tr(english, if (income) "На счёт" else "Со счёта", if (income) "To account" else "From account")
+            },
+            selectedId = if (target == PickTarget.TO_ACCOUNT) state.toAccountId else state.accountId,
+            onDismiss = { picking = null },
+            onPick = {
+                if (target == PickTarget.TO_ACCOUNT) viewModel.setToAccount(it) else viewModel.setAccount(it)
                 picking = null
             },
         )
@@ -480,24 +487,26 @@ private fun SelectorChip(caption: String, title: String, color: Color, modifier:
 private fun SubcategoryRow(state: EntryUiState, onSelect: (Long?) -> Unit) {
     val children = state.categories.filter { it.parentId == state.categoryId && (!it.archived || it.id == state.subcategoryId) }
     if (state.type == TransactionType.TRANSFER || children.isEmpty()) return
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState())
-            .wrapContentWidth(Alignment.Start, unbounded = true)
-            .padding(top = 10.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start),
-    ) {
-        children.forEach { child ->
-            val selected = state.subcategoryId == child.id
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(if (selected) Visuals.color(child.colorHex) else MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable { onSelect(child.id) }
-                    .padding(horizontal = 12.dp, vertical = 6.dp),
-            ) {
-                Text(child.name, color = if (selected) Color.White else MaterialTheme.colorScheme.onSurface)
+    Box(Modifier.fillMaxWidth().padding(top = 10.dp), contentAlignment = Alignment.Center) {
+        Row(
+            Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 16.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            children.forEach { child ->
+                val selected = state.subcategoryId == child.id
+                val tint = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(if (selected) Visuals.color(child.colorHex) else MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onSelect(child.id) }
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Visuals.icon(child.iconKey), contentDescription = null, tint = tint, modifier = Modifier.size(16.dp))
+                    Text(child.name, color = tint, modifier = Modifier.padding(start = 6.dp))
+                }
             }
         }
     }
@@ -605,48 +614,6 @@ private fun KeyIcon(modifier: Modifier, backspace: Boolean, onClick: () -> Unit)
         } else {
             Icon(Icons.Outlined.CalendarMonth, contentDescription = "Date")
         }
-    }
-}
-
-@Composable
-private fun PickerDialog(
-    target: PickTarget,
-    accounts: List<AccountEntity>,
-    categories: List<CategoryEntity>,
-    onDismiss: () -> Unit,
-    onAccount: (Long) -> Unit,
-    onCategory: (Long) -> Unit,
-) {
-    val english = ServiceLocator.settings.settings.collectAsState().value.english
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(if (target == PickTarget.CATEGORY) tr(english, "Категория", "Category") else tr(english, "Счёт", "Account")) },
-        text = {
-            Column(Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState())) {
-                if (target == PickTarget.CATEGORY) {
-                    categories.forEach { category -> PickLine(category.name) { onCategory(category.id) } }
-                } else {
-                    accounts.forEach { account -> PickLine(account.name) { onAccount(account.id) } }
-                }
-            }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text(tr(english, "Закрыть", "Close")) } },
-    )
-}
-
-@Composable
-private fun PickLine(title: String, onClick: () -> Unit) {
-    Text(
-        text = title,
-        modifier = Modifier.fillMaxWidth().clickable(onClick = onClick).padding(vertical = 12.dp),
-        style = MaterialTheme.typography.titleMedium,
-    )
-}
-
-private fun parentCategories(state: EntryUiState): List<CategoryEntity> {
-    val kind = if (state.type == TransactionType.INCOME) CategoryType.INCOME else CategoryType.EXPENSE
-    return state.categories.filter {
-        it.parentId == null && it.type == kind && (!it.archived || it.id == state.categoryId)
     }
 }
 

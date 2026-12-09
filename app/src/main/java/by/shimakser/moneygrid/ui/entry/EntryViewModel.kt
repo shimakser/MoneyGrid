@@ -30,6 +30,7 @@ data class EntryRequest(
     val type: TransactionType = TransactionType.EXPENSE,
     val categoryId: Long? = null,
     val accountId: Long? = null,
+    val toAccountId: Long? = null,
 )
 
 data class EntryUiState(
@@ -340,7 +341,7 @@ class EntryViewModel(private val request: EntryRequest) : ViewModel() {
             ?: categories.firstOrNull { it.parentId == null && it.type == kind }?.id
         val subId = if (requested?.parentId != null) requested.id else null
         val accountId = request.accountId ?: visible.firstOrNull { it.type == AccountType.REGULAR }?.id ?: visible.firstOrNull()?.id
-        val toAccountId = visible.firstOrNull { it.id != accountId }?.id
+        val toAccountId = request.toAccountId ?: visible.firstOrNull { it.id != accountId }?.id
         return EntryUiState(
             type = type,
             accounts = visible,

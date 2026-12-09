@@ -2,11 +2,11 @@ package by.shimakser.moneygrid.ui.theme
 
 import androidx.compose.ui.graphics.Color
 
-// --- Surfaces (dark, 1Money-like) ---
-val GridBackground = Color(0xFF111214)
-val GridSurface = Color(0xFF1B1C1F)
-val GridSurfaceVariant = Color(0xFF26282C)
-val GridOutline = Color(0xFF3A3D42)
+// --- Surfaces (dark gray, matched to the accounts screen) ---
+val GridBackground = Color(0xFF232227)
+val GridSurface = Color(0xFF232227)
+val GridSurfaceVariant = Color(0xFF323136)
+val GridOutline = Color(0xFF45444A)
 
 // --- Text ---
 val GridOnSurface = Color(0xFFECEDEF)

@@ -26,8 +26,8 @@ class MainActivity : ComponentActivity() {
                 AppTheme.SYSTEM -> isSystemInDarkTheme()
             }
             SideEffect {
-                val bar = if (dark) Color.parseColor("#1B1C1F") else Color.parseColor("#FFFFFF")
-                val page = if (dark) Color.parseColor("#111214") else Color.parseColor("#F2F3F5")
+                val bar = if (dark) Color.parseColor("#232227") else Color.parseColor("#FFFFFF")
+                val page = if (dark) Color.parseColor("#232227") else Color.parseColor("#F2F3F5")
                 window.decorView.setBackgroundColor(page)
                 enableEdgeToEdge(
                     statusBarStyle = if (dark) {

@@ -26,7 +26,11 @@ object Period {
 object Ledger {
 
     fun inMonth(tx: TransactionEntity, month: YearMonth, monthStart: Int = 1): Boolean =
-        tx.dateEpochDay in Period.days(month, monthStart)
+        inWindow(tx, Period.days(month, monthStart))
+
+    /** Null window keeps every operation (the "all time" span). */
+    fun inWindow(tx: TransactionEntity, window: LongRange?): Boolean =
+        window == null || tx.dateEpochDay in window
 
     /**
      * Magnitude of an expense or income in the base currency.
@@ -53,10 +57,16 @@ object Ledger {
         txs: List<TransactionEntity>,
         month: YearMonth,
         monthStart: Int = 1,
+    ): Long = accountFlow(accountId, txs, Period.days(month, monthStart))
+
+    fun accountFlow(
+        accountId: Long,
+        txs: List<TransactionEntity>,
+        window: LongRange?,
     ): Long {
         var net = 0L
         for (tx in txs) {
-            if (!inMonth(tx, month, monthStart)) continue
+            if (!inWindow(tx, window)) continue
             when (tx.type) {
                 TransactionType.INCOME -> if (tx.accountId == accountId) net += tx.amountMinor
                 TransactionType.EXPENSE -> if (tx.accountId == accountId) net -= tx.amountMinor
@@ -76,10 +86,17 @@ object Ledger {
         type: TransactionType,
         rates: List<ExchangeRateEntity>,
         monthStart: Int = 1,
+    ): Long = total(txs, Period.days(month, monthStart), type, rates)
+
+    fun total(
+        txs: List<TransactionEntity>,
+        window: LongRange?,
+        type: TransactionType,
+        rates: List<ExchangeRateEntity>,
     ): Long {
         if (type == TransactionType.TRANSFER) return 0L
         return txs.sumOf { tx ->
-            if (tx.type == type && inMonth(tx, month, monthStart)) baseMagnitude(tx, rates) else 0L
+            if (tx.type == type && inWindow(tx, window)) baseMagnitude(tx, rates) else 0L
         }
     }
 
@@ -94,11 +111,19 @@ object Ledger {
         type: TransactionType,
         rates: List<ExchangeRateEntity>,
         monthStart: Int = 1,
+    ): Map<Long, Long> = totalsByCategory(txs, categories, Period.days(month, monthStart), type, rates)
+
+    fun totalsByCategory(
+        txs: List<TransactionEntity>,
+        categories: List<CategoryEntity>,
+        window: LongRange?,
+        type: TransactionType,
+        rates: List<ExchangeRateEntity>,
     ): Map<Long, Long> {
         val byId = categories.associateBy { it.id }
         val totals = HashMap<Long, Long>()
         for (tx in txs) {
-            if (tx.type != type || !inMonth(tx, month, monthStart)) continue
+            if (tx.type != type || !inWindow(tx, window)) continue
             val id = tx.categoryId ?: continue
             val amount = baseMagnitude(tx, rates)
             totals[id] = (totals[id] ?: 0L) + amount
@@ -114,10 +139,17 @@ object Ledger {
         month: YearMonth,
         categoryId: Long,
         monthStart: Int = 1,
+    ): Int = countFor(txs, categories, Period.days(month, monthStart), categoryId)
+
+    fun countFor(
+        txs: List<TransactionEntity>,
+        categories: List<CategoryEntity>,
+        window: LongRange?,
+        categoryId: Long,
     ): Int {
         val childIds = categories.filter { it.parentId == categoryId }.map { it.id }.toSet()
         return txs.count { tx ->
-            inMonth(tx, month, monthStart) && (tx.categoryId == categoryId || tx.categoryId in childIds)
+            inWindow(tx, window) && (tx.categoryId == categoryId || tx.categoryId in childIds)
         }
     }
 

@@ -1,5 +1,6 @@
 package by.shimakser.moneygrid.ui.screens.accounts
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -22,7 +23,11 @@ import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -36,6 +41,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -56,8 +62,11 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private enum class AccountsPage { LIST, DEBTS, FINANCES }
+
+private val GoalOrange = Color(0xFFE8A23C)
 
 data class AccountDraft(
     val id: Long?,
@@ -169,6 +178,25 @@ class AccountsViewModel : ViewModel() {
     fun delete(id: Long) {
         val account = uiState.value.accounts.firstOrNull { it.account.id == id }?.account ?: return
         viewModelScope.launch { repository.deleteAccount(account) }
+    }
+
+    fun restore(id: Long) {
+        val account = uiState.value.accounts.firstOrNull { it.account.id == id }?.account ?: return
+        viewModelScope.launch { repository.updateAccount(account.copy(archived = false)) }
+    }
+
+    /** Balance mode sets the live balance. Credit mode adds [credit] to it. */
+    fun adjustBalance(id: Long, newBalance: Long?, credit: Long?) {
+        val item = uiState.value.accounts.firstOrNull { it.account.id == id } ?: return
+        val delta = when {
+            newBalance != null -> newBalance - item.balanceMinor
+            credit != null -> credit
+            else -> return
+        }
+        if (delta == 0L) return
+        viewModelScope.launch {
+            repository.updateAccount(item.account.copy(initialBalanceMinor = item.account.initialBalanceMinor + delta))
+        }
     }
 
     private fun buildGroups(
@@ -283,6 +311,9 @@ class AccountsViewModel : ViewModel() {
 @Composable
 fun AccountsScreen(
     createToken: Int,
+    window: LongRange?,
+    onTransactions: (Long) -> Unit,
+    onEntry: (by.shimakser.moneygrid.ui.entry.EntryRequest) -> Unit,
     modifier: Modifier = Modifier,
     viewModel: AccountsViewModel = viewModel(),
 ) {
@@ -293,6 +324,7 @@ fun AccountsScreen(
     var editor by rememberSaveable { mutableStateOf<String?>(null) }
     var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
     var pendingDelete by rememberSaveable { mutableStateOf<Long?>(null) }
+    var actionId by rememberSaveable { mutableStateOf<Long?>(null) }
 
     val hasDebts = state.accounts.any { !it.account.archived && it.account.type == AccountType.DEBT }
     LaunchedEffect(createToken) {
@@ -322,8 +354,13 @@ fun AccountsScreen(
                     if (!group.collapsible || archiveOpen) {
                         items(group.rows, key = { it.id }) { row ->
                             AccountRow(row) {
-                                editingId = row.id
-                                editor = "form"
+                                val account = row.account
+                                if (!account.archived && account.type == AccountType.DEBT) {
+                                    editingId = row.id
+                                    editor = "form"
+                                } else {
+                                    actionId = row.id
+                                }
                             }
                         }
                     }
@@ -375,6 +412,37 @@ fun AccountsScreen(
             },
             onDelete = { id ->
                 pendingDelete = id
+            },
+        )
+    }
+
+    val action = state.accounts.firstOrNull { it.account.id == actionId }
+    if (action != null) {
+        AccountActionSheet(
+            item = action,
+            window = window,
+            onDismiss = { actionId = null },
+            onEdit = {
+                editingId = action.account.id
+                editor = "form"
+                actionId = null
+            },
+            onTransactions = {
+                val id = action.account.id
+                actionId = null
+                onTransactions(id)
+            },
+            onEntry = {
+                actionId = null
+                onEntry(it)
+            },
+            onRestore = {
+                viewModel.restore(action.account.id)
+                actionId = null
+            },
+            onAdjust = { newBalance, credit ->
+                viewModel.adjustBalance(action.account.id, newBalance, credit)
+                actionId = null
             },
         )
     }
@@ -527,7 +595,7 @@ private fun AccountRow(row: AccountRowUi, onClick: () -> Unit) {
                 tint = androidx.compose.ui.graphics.Color.White,
             )
         }
-        Column(Modifier.padding(start = 12.dp)) {
+        Column(Modifier.weight(1f).padding(start = 12.dp, end = 8.dp)) {
             Text(row.name, style = MaterialTheme.typography.titleMedium)
             Text(
                 text = row.balanceText,
@@ -535,6 +603,64 @@ private fun AccountRow(row: AccountRowUi, onClick: () -> Unit) {
                 fontWeight = FontWeight.SemiBold,
             )
         }
+        val goal = row.account.goalMinor
+        if (row.account.type == AccountType.SAVINGS && goal > 0L) {
+            val percent = savedPercent(row.balanceMinor, goal)
+            Text(
+                text = CurrencyFormat.format(goal, row.currency),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier.padding(end = 10.dp),
+            )
+            GoalRing(percent)
+        }
+    }
+}
+
+private fun savedPercent(balanceMinor: Long, goalMinor: Long): Int {
+    if (goalMinor <= 0L) return 0
+    return (balanceMinor.coerceAtLeast(0L).toDouble() / goalMinor * 100.0).roundToInt()
+}
+
+@Composable
+private fun GoalRing(percent: Int) {
+    val reached = percent > 0
+    val color = if (reached) GoalOrange else ExpenseRed
+    val track = if (reached) MaterialTheme.colorScheme.outline else color.copy(alpha = 0.85f)
+    val sweep = (percent.coerceAtLeast(0).toFloat() / 100f).coerceIn(0f, 1f) * 360f
+    Box(Modifier.size(46.dp), contentAlignment = Alignment.Center) {
+        Canvas(Modifier.fillMaxSize()) {
+            val stroke = Stroke(width = 3.dp.toPx(), cap = StrokeCap.Round)
+            val inset = stroke.width / 2
+            val arcSize = Size(size.width - stroke.width, size.height - stroke.width)
+            val topLeft = Offset(inset, inset)
+            drawArc(
+                color = track,
+                startAngle = -90f,
+                sweepAngle = 360f,
+                useCenter = false,
+                topLeft = topLeft,
+                size = arcSize,
+                style = stroke,
+            )
+            if (sweep > 0f) {
+                drawArc(
+                    color = color,
+                    startAngle = -90f,
+                    sweepAngle = sweep,
+                    useCenter = false,
+                    topLeft = topLeft,
+                    size = arcSize,
+                    style = stroke,
+                )
+            }
+        }
+        Text(
+            text = percent.toString(),
+            color = color,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = if (percent >= 100) 11.sp else 13.sp,
+        )
     }
 }
 

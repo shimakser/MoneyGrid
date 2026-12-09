@@ -77,6 +77,7 @@ fun MoneyGridTopBar(
     onNextMonth: () -> Unit,
     onMonthClick: () -> Unit,
     highlightMonth: Boolean,
+    canShift: Boolean = true,
     trailingIcon: ImageVector?,
     trailingDescription: String,
     onMenuClick: () -> Unit,
@@ -142,11 +143,11 @@ fun MoneyGridTopBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center,
                 ) {
-                    IconButton(onClick = onPreviousMonth) {
+                    IconButton(onClick = onPreviousMonth, enabled = canShift) {
                         Icon(
                             imageVector = Icons.Filled.KeyboardDoubleArrowLeft,
-                            contentDescription = tr(ServiceLocator.settings.settings.collectAsState().value.english, "Предыдущий месяц", "Previous month"),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = tr(ServiceLocator.settings.settings.collectAsState().value.english, "Предыдущий период", "Previous period"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canShift) 1f else 0.35f),
                         )
                     }
                     val pillColor = if (highlightMonth) ExpenseRed else MaterialTheme.colorScheme.surfaceVariant
@@ -178,11 +179,11 @@ fun MoneyGridTopBar(
                             )
                         }
                     }
-                    IconButton(onClick = onNextMonth) {
+                    IconButton(onClick = onNextMonth, enabled = canShift) {
                         Icon(
                             imageVector = Icons.Filled.KeyboardDoubleArrowRight,
-                            contentDescription = tr(ServiceLocator.settings.settings.collectAsState().value.english, "Следующий месяц", "Next month"),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            contentDescription = tr(ServiceLocator.settings.settings.collectAsState().value.english, "Следующий период", "Next period"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = if (canShift) 1f else 0.35f),
                         )
                     }
                 }
